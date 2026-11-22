@@ -4068,7 +4068,9 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
     employees.forEach(employee => { if (employee.department_id) counts.set(employee.department_id, (counts.get(employee.department_id) ?? 0) + 1) })
     return counts
   }, [employees])
-  const visibleDepartmentSummaries = departments.filter(department => department.is_active && (filterDept === 'all' || String(department.id) === filterDept))
+  const selectedDepartment = filterDept === 'all' ? null : departments.find(department => String(department.id) === filterDept) ?? null
+  const selectedDepartmentName = selectedDepartment?.name ?? 'ทุกฝ่าย'
+  const selectedDepartmentCount = selectedDepartment ? departmentCounts.get(selectedDepartment.id) ?? 0 : employees.length
 
   const activeCount = employees.filter(employee => employee.status === 'ACTIVE').length
 
@@ -4126,11 +4128,12 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
             {departments.filter(d => d.is_active).map(d => <option key={d.id} value={d.id}>{d.name} ({departmentCounts.get(d.id) ?? 0} คน)</option>)}
           </AppSelect>
         </div>
-        <div className="department-count-list">
-          {visibleDepartmentSummaries.map(department => <div className="department-count-item" key={department.id}><span>{department.name}</span><strong>{departmentCounts.get(department.id) ?? 0} คน</strong></div>)}
-        </div>
       </div>
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+        <div className="employee-department-heading">
+          <div><span>ฝ่าย</span><strong>{selectedDepartmentName}</strong></div>
+          <b>{selectedDepartmentCount} คน</b>
+        </div>
         <table className="tbl">
           <thead>
             <tr>

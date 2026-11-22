@@ -889,3 +889,4 @@ select.inp {
   padding: 56px 24px; gap: 12px; color: var(--text-muted); text-align: center;
 }
 .empty-icon { font-size: 40px; opacity: 0.4; }
+.table-sort-button{appearance:none;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;padding:0;display:inline-flex;align-items:center;gap:6px;width:100%;cursor:pointer;text-align:inherit}.table-sort-button:hover,.table-sort-button.active{color:var(--purple-700)}.table-sort-indicator{display:inline-grid;place-items:center;min-width:18px;height:18px;border-radius:5px;background:rgba(109,76,190,.09);color:var(--purple-600);font-size:12px;line-height:1}

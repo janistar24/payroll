@@ -17,7 +17,7 @@ import {
 import { createPosition, getPositions, type Position } from './api/positions'
 import { getAppData } from './api/bootstrap'
 import { checkCurrentSession, clearAccessToken, getAuthSessions, loginWithDatabase, logoutCurrentSession, revokeAuthSession, SessionLimitError, type AuthSession, type AuthUser } from './api/auth'
-import { activateSystemUser, approveAccessRequest, changeMyPassword, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
+import { activateSystemUser, approveAccessRequest, changeMyPassword, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getDepartmentAccountSummary, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type DepartmentAccountSummary, type SystemUser } from './api/users'
 import { getInvite, submitInvite, type InviteData } from './api/invites'
 import { createPayrollPeriod, createPayrollRevision, deletePayrollPeriod, getPayrollBatchHistory, getPayrollBatchVersion, getPayrollChangeNotes, getPayrollSyncVersion, getPayslipPdf, payrollBatchAction, restorePayrollBatchVersion, savePayrollBatchItems, sendPayslipEmail, type PayrollBatchRecord, type PayrollChangeNote, type PayrollPeriodRecord } from './api/payroll'
 import { createPayItemType, renamePayItemType, savePayrollBatchColumns, type PayItemType } from './api/payItemTypes'
@@ -782,6 +782,21 @@ const statusLabel: Record<DeptStatus, string> = {
 function StatusBadge({ s }: { s: DeptStatus }) {
   const dot: Record<DeptStatus, string> = { draft:'●', pending:'◔', approved:'✓', rejected:'✕', closed:'■' }
   return <span className={`badge badge-${s}`}>{dot[s]} {statusLabel[s]}</span>
+}
+
+type SortDirection = 'asc' | 'desc'
+
+function compareTableValues(left: unknown, right: unknown) {
+  if (typeof left === 'number' && typeof right === 'number') return left - right
+  return String(left ?? '').localeCompare(String(right ?? ''), 'th', { numeric: true, sensitivity: 'base' })
+}
+
+function SortableTh({ label, sortKey, activeKey, direction, onSort, align = 'left', className }: {
+  label: string; sortKey: string; activeKey: string; direction: SortDirection
+  onSort: (key: string) => void; align?: 'left' | 'center' | 'right'; className?: string
+}) {
+  const active = activeKey === sortKey
+  return <th className={className} style={{ textAlign: align }}><button type="button" className={`table-sort-button${active ? ' active' : ''}`} style={{ justifyContent: align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start' }} onClick={() => onSort(sortKey)}><span>{label}</span><span className="table-sort-indicator" aria-hidden>{active ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>
 }
 
 // ─── Background ───────────────────────────────────────────────────────────────
@@ -1886,6 +1901,13 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
   period: PayrollPeriod; setPage: (p: Page) => void; setActiveDeptId: (id: string) => void; role: Role;
 }) {
   const t = periodTotals(period)
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'department', direction: 'asc' })
+  const toggleSort = (key: string) => setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
+  const sortedDepartments = useMemo(() => [...period.depts].sort((left, right) => {
+    const leftTotals = deptTotals(left), rightTotals = deptTotals(right)
+    const value = (dept: DeptPayroll, totals: ReturnType<typeof deptTotals>) => sort.key === 'department' ? dept.department : sort.key === 'count' ? totals.count : sort.key === 'gross' ? totals.totalGross : sort.key === 'deduct' ? totals.totalDeduct : sort.key === 'net' ? totals.totalNet : sort.key === 'status' ? statusLabel[dept.status] : dept.updatedAt
+    return compareTableValues(value(left, leftTotals), value(right, rightTotals)) * (sort.direction === 'asc' ? 1 : -1)
+  }), [period.depts, sort])
   return (
     <div className="anim">
       <PageHeader
@@ -1908,18 +1930,18 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
         <table className="tbl">
           <thead>
             <tr>
-              <th>ฝ่าย</th>
-              <th style={{ textAlign: 'center' }}>จำนวนพนักงาน</th>
-              <th style={{ textAlign: 'right' }}>รายการรับรวม</th>
-              <th style={{ textAlign: 'right' }}>รายการหักรวม</th>
-              <th style={{ textAlign: 'right' }}>ยอดรับสุทธิรวม</th>
-              <th>สถานะ</th>
-              <th>แก้ไขล่าสุด</th>
+              <SortableTh label="ฝ่าย" sortKey="department" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="จำนวนพนักงาน" sortKey="count" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} align="center" />
+              <SortableTh label="รายการรับรวม" sortKey="gross" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} align="right" />
+              <SortableTh label="รายการหักรวม" sortKey="deduct" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} align="right" />
+              <SortableTh label="ยอดรับสุทธิรวม" sortKey="net" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} align="right" />
+              <SortableTh label="สถานะ" sortKey="status" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="แก้ไขล่าสุด" sortKey="updated" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
               <th>ดำเนินการ</th>
             </tr>
           </thead>
           <tbody>
-            {period.depts.map(d => {
+            {sortedDepartments.map(d => {
               const dt = deptTotals(d)
               return (
                 <tr key={d.id}>
@@ -2158,10 +2180,27 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const visibleIncomeColumnCount = 1 + ['EXTRA_PAY', 'POS_ALLOW'].filter(showsPayItem).length + customIncomeTypes.length
   const visibleDeductionColumnCount = 1 + ['KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'].filter(showsPayItem).length + customDeductionTypes.length
   const availableEmployees = allDepartmentEmployees.filter(employee => !includedEmployeeIds.includes(employee.id))
+  const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
+  const togglePayrollSort = (key: string) => setPayrollSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
   const visibleEmployees = emps.filter(employee => {
     const keyword = search.trim().toLowerCase()
     if (!keyword) return true
     return `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword)
+  }).sort((left, right) => {
+    const value = (employee: Employee) => {
+      const row = rows[employee.id] ?? makeDefaultRow(employee)
+      if (payrollSort.key === 'name') return `${employee.title}${employee.firstName} ${employee.lastName}`
+      if (payrollSort.key === 'position') return employee.position
+      if (payrollSort.key === 'organization') return employee.organization
+      if (payrollSort.key === 'salary') return payrollBaseSalary(employee, row)
+      if (payrollSort.key === 'gross') return rowGross(employee, row)
+      if (payrollSort.key === 'deduct') return rowDeduct(row)
+      if (payrollSort.key === 'net') return rowNet(employee, row)
+      const standardValues: Record<string, number> = { EXTRA_PAY: row.extra, POS_ALLOW: row.posAllowance, KTB_LOAN: row.debtKTB, TAX: row.tax, SSF: row.social, FUNERAL_FUND: row.funeral, KTB_BANK: row.ktb, SAVINGS_BANK_LOAN: row.gsb }
+      if (payrollSort.key in standardValues) return standardValues[payrollSort.key]
+      return row.customIncome?.[payrollSort.key] ?? row.customDeduction?.[payrollSort.key] ?? 0
+    }
+    return compareTableValues(value(left), value(right)) * (payrollSort.direction === 'asc' ? 1 : -1)
   })
   const inlineCandidates = useMemo(() => {
     const keyword = inlineAddSearch.trim().toLowerCase()
@@ -3009,26 +3048,26 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
             <tr>
               {/* Emp */}
               <th className="th-emp">ลำดับ</th>
-              <th className="th-emp">ชื่อ–นามสกุล</th>
-              <th className="th-emp">ตำแหน่ง</th>
-              <th className="th-emp">หน่วยงาน</th>
-              <th className="th-emp" style={{ textAlign: 'right' }}>เงินเดือน</th>
+              <SortableTh label="ชื่อ–นามสกุล" sortKey="name" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
+              <SortableTh label="ตำแหน่ง" sortKey="position" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
+              <SortableTh label="หน่วยงาน" sortKey="organization" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
+              <SortableTh label="เงินเดือน" sortKey="salary" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-emp" />
               {/* Income */}
-              {showsPayItem('EXTRA_PAY') && <th className="th-income" style={{ textAlign: 'right' }}>เงินเพิ่ม/ค่าตอบแทน</th>}
-              {showsPayItem('POS_ALLOW') && <th className="th-income" style={{ textAlign: 'right' }}>เงินประจำตำแหน่ง</th>}
-              {customIncomeTypes.map(item => <th key={item.code} className="th-income" style={{ textAlign: 'right', minWidth: 125 }}>{item.name}</th>)}
-              <th className="th-income" style={{ textAlign: 'right' }}>รวมรายการรับ</th>
+              {showsPayItem('EXTRA_PAY') && <SortableTh label="เงินเพิ่ม/ค่าตอบแทน" sortKey="EXTRA_PAY" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-income" />}
+              {showsPayItem('POS_ALLOW') && <SortableTh label="เงินประจำตำแหน่ง" sortKey="POS_ALLOW" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-income" />}
+              {customIncomeTypes.map(item => <SortableTh key={item.code} label={item.name} sortKey={item.code} activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-income" />)}
+              <SortableTh label="รวมรายการรับ" sortKey="gross" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-income" />
               {/* Deduct */}
-              {showsPayItem('KTB_LOAN') && <th className="th-deduct" style={{ textAlign: 'right' }}>เพื่อชำระหนี้ธนาคารกรุงไทย</th>}
-              {showsPayItem('TAX') && <th className="th-deduct" style={{ textAlign: 'right' }}>ภาษีหัก ณ ที่จ่าย</th>}
-              {showsPayItem('SSF') && <th className="th-deduct" style={{ textAlign: 'right' }}>ประกันสังคม</th>}
-              {showsPayItem('FUNERAL_FUND') && <th className="th-deduct" style={{ textAlign: 'right' }}>ฌาปนกิจ</th>}
-              {showsPayItem('KTB_BANK') && <th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารกรุงไทย</th>}
-              {showsPayItem('SAVINGS_BANK_LOAN') && <th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารออมสิน สาขาตาคลี</th>}
-              {customDeductionTypes.map(item => <th key={item.code} className="th-deduct" style={{ textAlign: 'right', minWidth: 125 }}>{item.name}</th>)}
-              <th className="th-deduct" style={{ textAlign: 'right' }}>รวมรายการหัก</th>
+              {showsPayItem('KTB_LOAN') && <SortableTh label="เพื่อชำระหนี้ธนาคารกรุงไทย" sortKey="KTB_LOAN" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {showsPayItem('TAX') && <SortableTh label="ภาษีหัก ณ ที่จ่าย" sortKey="TAX" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {showsPayItem('SSF') && <SortableTh label="ประกันสังคม" sortKey="SSF" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {showsPayItem('FUNERAL_FUND') && <SortableTh label="ฌาปนกิจ" sortKey="FUNERAL_FUND" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {showsPayItem('KTB_BANK') && <SortableTh label="ธนาคารกรุงไทย" sortKey="KTB_BANK" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {showsPayItem('SAVINGS_BANK_LOAN') && <SortableTh label="ธนาคารออมสิน สาขาตาคลี" sortKey="SAVINGS_BANK_LOAN" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />}
+              {customDeductionTypes.map(item => <SortableTh key={item.code} label={item.name} sortKey={item.code} activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />)}
+              <SortableTh label="รวมรายการหัก" sortKey="deduct" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-deduct" />
               {/* Net */}
-              <th className="th-net" style={{ textAlign: 'right' }}>ยอดรับสุทธิ</th>
+              <SortableTh label="ยอดรับสุทธิ" sortKey="net" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-net" />
             </tr>
           </thead>
           <tbody>
@@ -3523,13 +3562,21 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
   const [revisionType, setRevisionType] = useState('')
   const [revisionReason, setRevisionReason] = useState('')
   const [creatingRevision, setCreatingRevision] = useState(false)
+  const [tableSort, setTableSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
 
   const t = useMemo(() => deptTotals(dept), [dept])
   const visibleEmployees = useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    if (!keyword) return emps
-    return emps.filter(employee => `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword))
-  }, [emps, search])
+    return emps.filter(employee => !keyword || `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword)).sort((left, right) => {
+      const value = (employee: Employee) => {
+        const row = dept.rows[employee.id] ?? makeDefaultRow(employee)
+        const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: employee.baseSalary, extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, ktb: row.ktb, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
+        return values[tableSort.key]
+      }
+      return compareTableValues(value(left), value(right)) * (tableSort.direction === 'asc' ? 1 : -1)
+    })
+  }, [emps, search, dept.rows, tableSort])
+  const toggleTableSort = (key: string) => setTableSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
 
   const exportExcel = () => exportPayrollWorkbookWithCustomItems({
     period,
@@ -3729,20 +3776,20 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
             </tr>
             <tr>
               <th className="th-emp">ลำดับ</th>
-              <th className="th-emp">ชื่อ–นามสกุล</th>
-              <th className="th-emp">ตำแหน่ง</th>
-              <th className="th-emp" style={{ textAlign: 'right' }}>เงินเดือน</th>
-              <th className="th-income" style={{ textAlign: 'right' }}>เงินเพิ่ม/ค่าตอบแทน</th>
-              <th className="th-income" style={{ textAlign: 'right' }}>เงินประจำตำแหน่ง</th>
-              <th className="th-income" style={{ textAlign: 'right' }}>รวมรายการรับ</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>เพื่อชำระหนี้ธนาคารกรุงไทย</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>ภาษีหัก ณ ที่จ่าย</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>ประกันสังคม</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>ฌาปนกิจ</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารกรุงไทย</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารออมสิน สาขาตาคลี</th>
-              <th className="th-deduct" style={{ textAlign: 'right' }}>รวมรายการหัก</th>
-              <th className="th-net" style={{ textAlign: 'right' }}>ยอดรับสุทธิ</th>
+              <SortableTh label="ชื่อ–นามสกุล" sortKey="name" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} className="th-emp" />
+              <SortableTh label="ตำแหน่ง" sortKey="position" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} className="th-emp" />
+              <SortableTh label="เงินเดือน" sortKey="salary" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-emp" />
+              <SortableTh label="เงินเพิ่ม/ค่าตอบแทน" sortKey="extra" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
+              <SortableTh label="เงินประจำตำแหน่ง" sortKey="positionAllowance" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
+              <SortableTh label="รวมรายการรับ" sortKey="gross" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
+              <SortableTh label="เพื่อชำระหนี้ธนาคารกรุงไทย" sortKey="debtKTB" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ภาษีหัก ณ ที่จ่าย" sortKey="tax" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ประกันสังคม" sortKey="social" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ฌาปนกิจ" sortKey="funeral" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ธนาคารกรุงไทย" sortKey="ktb" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ธนาคารออมสิน สาขาตาคลี" sortKey="gsb" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="รวมรายการหัก" sortKey="deduct" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              <SortableTh label="ยอดรับสุทธิ" sortKey="net" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-net" />
             </tr>
           </thead>
           <tbody>
@@ -3994,6 +4041,14 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
   const [deactivating, setDeactivating] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [deactivateError, setDeactivateError] = useState('')
+  const [directoryAccounts, setDirectoryAccounts] = useState<DepartmentAccountSummary[]>([])
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
+
+  useEffect(() => {
+    let active = true
+    getDepartmentAccountSummary().then(data => { if (active) setDirectoryAccounts(data) }).catch(() => { if (active) setDirectoryAccounts([]) })
+    return () => { active = false }
+  }, [])
 
   const departmentById = useMemo(
     () => new Map(departments.map(department => [department.id, department.name])),
@@ -4009,7 +4064,19 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
     if (filterDept !== 'all' && String(e.department_id) !== filterDept) return false
     if (search && !name.includes(search)) return false
     return true
-  }), [employees, search, filterDept])
+  }).sort((left, right) => {
+    const value = (employee: DatabaseEmployee) => sort.key === 'name' ? `${employee.prefix ?? ''}${employee.first_name} ${employee.last_name}` : sort.key === 'position' ? (employee.position_id ? positionById.get(employee.position_id) : '') : sort.key === 'department' ? (employee.department_id ? departmentById.get(employee.department_id) : '') : sort.key === 'organization' ? employee.organization_name : sort.key === 'salary' ? Number(employee.base_salary) : sort.key === 'email' ? employee.email : employee.status
+    return compareTableValues(value(left), value(right)) * (sort.direction === 'asc' ? 1 : -1)
+  }), [employees, search, filterDept, sort, positionById, departmentById])
+
+  const toggleSort = (key: string) => setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
+  const departmentCounts = useMemo(() => {
+    const counts = new Map<number, number>()
+    employees.forEach(employee => { if (employee.department_id) counts.set(employee.department_id, (counts.get(employee.department_id) ?? 0) + 1) })
+    return counts
+  }, [employees])
+  const visibleDepartmentSummaries = departments.filter(department => department.is_active && (filterDept === 'all' || String(department.id) === filterDept))
+  const centralAdmins = directoryAccounts.filter(account => account.role === 'admin' && account.department_id === null)
 
   const activeCount = employees.filter(employee => employee.status === 'ACTIVE').length
 
@@ -4063,22 +4130,32 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
         <div className="flex items-center gap-3">
           <input className="inp" style={{ maxWidth: 240 }} placeholder="ค้นหาชื่อพนักงาน..." value={search} onChange={e => setSearch(e.target.value)} />
           <AppSelect className="inp" style={{ maxWidth: 220 }} value={filterDept} onChange={e => setFilterDept(e.target.value)}>
-            <option value="all">ทุกฝ่าย</option>
-            {departments.filter(d => d.is_active).map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+            <option value="all">ทุกฝ่าย ({employees.length} คน)</option>
+            {departments.filter(d => d.is_active).map(d => <option key={d.id} value={d.id}>{d.name} ({departmentCounts.get(d.id) ?? 0} คน)</option>)}
           </AppSelect>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 10, marginTop: 12 }}>
+          {visibleDepartmentSummaries.map(department => {
+            const accounts = directoryAccounts.filter(account => account.department_id === department.id)
+            return <div key={department.id} style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: '#FAFAFC' }}>
+              <div className="flex items-center justify-between gap-2"><strong style={{ fontSize: 13 }}>{department.name}</strong><span className="badge badge-approved">{departmentCounts.get(department.id) ?? 0} คน</span></div>
+              <div style={{ marginTop: 7, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.7 }}>{accounts.length ? accounts.map(account => <div key={account.id}>{account.role === 'admin' ? 'แอดมิน' : 'พนักงานฝ่ายธุรการ'}: <strong>{account.full_name || account.username}</strong></div>) : 'ยังไม่มีบัญชีธุรการหรือแอดมินประจำฝ่าย'}</div>
+            </div>
+          })}
+          {filterDept === 'all' && centralAdmins.length > 0 && <div style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: '#F7F3FF' }}><strong style={{ fontSize: 13 }}>แอดมินส่วนกลาง</strong><div style={{ marginTop: 7, fontSize: 12, lineHeight: 1.7 }}>{centralAdmins.map(account => <div key={account.id}>{account.full_name || account.username}</div>)}</div></div>}
         </div>
       </div>
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         <table className="tbl">
           <thead>
             <tr>
-              <th>ชื่อ–นามสกุล</th>
-              <th>ตำแหน่ง</th>
-              <th>ฝ่าย</th>
-              <th>หน่วยงาน</th>
-              <th style={{ textAlign: 'right' }}>ฐานเงินเดือน</th>
-              <th>อีเมล</th>
-              <th>สถานะ</th>
+              <SortableTh label="ชื่อ–นามสกุล" sortKey="name" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="ตำแหน่ง" sortKey="position" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="ฝ่าย" sortKey="department" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="หน่วยงาน" sortKey="organization" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="ฐานเงินเดือน" sortKey="salary" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} align="right" />
+              <SortableTh label="อีเมล" sortKey="email" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
+              <SortableTh label="สถานะ" sortKey="status" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} />
               <th>ดำเนินการ</th>
             </tr>
           </thead>
@@ -5029,6 +5106,7 @@ function AdminAuditLogs({ showToast }: { showToast: (msg: string, type?: 'succes
   const [exporting, setExporting] = useState(false)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<AuditLogRow | null>(null)
+  const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'occurred_at', direction: 'desc' })
 
   const load = useCallback(async () => {
     setLoading(true); setError('')
@@ -5064,6 +5142,11 @@ function AdminAuditLogs({ showToast }: { showToast: (msg: string, type?: 'succes
     return AUDIT_ACTION_LABELS[row.action] ?? row.action
   }
   const roleLabel = (value: string | null) => value === 'admin' ? 'แอดมิน' : value === 'director' ? 'ผู้บริหาร' : value === 'hr' ? 'พนักงานฝ่ายธุรการ' : '–'
+  const toggleSort = (key: string) => setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
+  const sortedRows = useMemo(() => [...rows].sort((left, right) => {
+    const value = (row: AuditLogRow) => sort.key === 'occurred_at' ? new Date(row.occurred_at).getTime() : sort.key === 'type' ? row.log_type : sort.key === 'username' ? row.username : sort.key === 'role' ? roleLabel(row.role) : sort.key === 'action' ? actionLabel(row) : sort.key === 'location' ? row.location : sort.key === 'outcome' ? row.outcome : row.ip_address
+    return compareTableValues(value(left), value(right)) * (sort.direction === 'asc' ? 1 : -1)
+  }), [rows, sort])
 
   return <div className="anim">
     <PageHeader title="บันทึกการใช้งานระบบ" subtitle={`ตรวจสอบการเข้าใช้งานและกิจกรรมสำคัญ ระบบเก็บข้อมูล ${retentionDays} วัน`} actions={<button className="btn btn-primary" aria-busy={exporting} disabled={exporting || loading} onClick={() => void exportCsv()}><BusyLabel busy={exporting} label="กำลังส่งออก…">⬇ ส่งออก CSV</BusyLabel></button>} />
@@ -5081,8 +5164,8 @@ function AdminAuditLogs({ showToast }: { showToast: (msg: string, type?: 'succes
     </div>
     {error && <div className="card" style={{ padding: 16, marginBottom: 16, color: '#B91C1C', background: '#FFF7F7' }}>{error} <button className="btn btn-ghost btn-xs" onClick={() => void load()}>ลองใหม่</button></div>}
     <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-      <div className="table-scroll"><table className="tbl" style={{ minWidth: 1350 }}><thead><tr><th>วันเวลา</th><th>ประเภท</th><th>ผู้ใช้งาน</th><th>สิทธิ์</th><th>เหตุการณ์</th><th>หน้า / ปุ่ม / ฟีเจอร์</th><th>ผลลัพธ์</th><th>IP Address</th><th>รายละเอียด</th></tr></thead><tbody>
-        {loading ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: 30 }}><span className="btn-spinner" /> กำลังโหลด…</td></tr> : rows.length === 0 ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: 30, color: 'var(--text-muted)' }}>ไม่พบบันทึกตามตัวกรอง</td></tr> : rows.map(row => <tr key={row.id}>
+      <div className="table-scroll"><table className="tbl" style={{ minWidth: 1350 }}><thead><tr><SortableTh label="วันเวลา" sortKey="occurred_at" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="ประเภท" sortKey="type" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="ผู้ใช้งาน" sortKey="username" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="สิทธิ์" sortKey="role" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="เหตุการณ์" sortKey="action" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="หน้า / ปุ่ม / ฟีเจอร์" sortKey="location" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="ผลลัพธ์" sortKey="outcome" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><SortableTh label="IP Address" sortKey="ip" activeKey={sort.key} direction={sort.direction} onSort={toggleSort} /><th>รายละเอียด</th></tr></thead><tbody>
+        {loading ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: 30 }}><span className="btn-spinner" /> กำลังโหลด…</td></tr> : sortedRows.length === 0 ? <tr><td colSpan={9} style={{ textAlign: 'center', padding: 30, color: 'var(--text-muted)' }}>ไม่พบบันทึกตามตัวกรอง</td></tr> : sortedRows.map(row => <tr key={row.id}>
           <td style={{ whiteSpace: 'nowrap' }}>{new Date(row.occurred_at).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'medium' })}</td>
           <td><span className="badge" style={{ background: row.log_type === 'audit' ? '#F1ECFF' : '#EAF5FF', color: row.log_type === 'audit' ? '#6C45B8' : '#24658E' }}>{row.log_type === 'audit' ? 'กิจกรรม' : 'การเข้าใช้'}</span></td>
           <td style={{ fontWeight: 600 }}>{row.username || 'ไม่ทราบบัญชี'}</td><td>{roleLabel(row.role)}</td>

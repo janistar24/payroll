@@ -379,6 +379,31 @@ def get_employees(user=Depends(get_current_user)):
         )
 
 
+@app.get("/api/employee-directory-summary")
+def get_employee_directory_summary(user=Depends(get_current_user)):
+    """Return only the account ownership information shown in the employee directory."""
+    try:
+        _require_payroll_role(user)
+        rows, columns = db.fetch(
+            """
+            SELECT users.id, users.username, users.full_name, roles.code AS role,
+                   employee.department_id, department.name AS department_name
+            FROM public.users users
+            JOIN public.roles roles ON roles.id = users.role_id
+            LEFT JOIN public.employees employee ON employee.id = users.employee_id
+            LEFT JOIN public.departments department ON department.id = employee.department_id
+            WHERE users.is_active = TRUE AND roles.code IN ('hr', 'admin')
+            ORDER BY roles.code, users.full_name, users.username
+            """
+        )
+        return {"success": True, "data": [dict(zip(columns, row)) for row in rows]}
+    except HTTPException:
+        raise
+    except Exception as error:
+        logging.exception("Employee directory account summary failed")
+        raise HTTPException(status_code=500, detail="โหลดข้อมูลผู้รับผิดชอบแต่ละฝ่ายไม่สำเร็จ") from error
+
+
 @app.get("/api/bootstrap")
 def get_bootstrap(user=Depends(get_current_user)):
     """Load the directory data needed immediately after login in one browser request."""

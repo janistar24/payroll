@@ -17,7 +17,7 @@ import {
 import { createPosition, getPositions, type Position } from './api/positions'
 import { getAppData } from './api/bootstrap'
 import { checkCurrentSession, clearAccessToken, getAuthSessions, loginWithDatabase, logoutCurrentSession, revokeAuthSession, SessionLimitError, type AuthSession, type AuthUser } from './api/auth'
-import { activateSystemUser, approveAccessRequest, changeMyPassword, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getDepartmentAccountSummary, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type DepartmentAccountSummary, type SystemUser } from './api/users'
+import { activateSystemUser, approveAccessRequest, changeMyPassword, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
 import { getInvite, submitInvite, type InviteData } from './api/invites'
 import { createPayrollPeriod, createPayrollRevision, deletePayrollPeriod, getPayrollBatchHistory, getPayrollBatchVersion, getPayrollChangeNotes, getPayrollSyncVersion, getPayslipPdf, payrollBatchAction, restorePayrollBatchVersion, savePayrollBatchItems, sendPayslipEmail, type PayrollBatchRecord, type PayrollChangeNote, type PayrollPeriodRecord } from './api/payroll'
 import { createPayItemType, renamePayItemType, savePayrollBatchColumns, type PayItemType } from './api/payItemTypes'
@@ -796,7 +796,7 @@ function SortableTh({ label, sortKey, activeKey, direction, onSort, align = 'lef
   onSort: (key: string) => void; align?: 'left' | 'center' | 'right'; className?: string
 }) {
   const active = activeKey === sortKey
-  return <th className={className} style={{ textAlign: align }}><button type="button" className={`table-sort-button${active ? ' active' : ''}`} style={{ justifyContent: align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start' }} onClick={() => onSort(sortKey)}><span>{label}</span><span className="table-sort-indicator" aria-hidden>{active ? direction === 'asc' ? '↑' : '↓' : '↕'}</span></button></th>
+  return <th className={className} style={{ textAlign: align }}><button type="button" className={`table-sort-button${active ? ' active' : ''}`} style={{ justifyContent: align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start' }} onClick={() => onSort(sortKey)}><span>{label}</span><span className="table-sort-stacked" aria-hidden><span className={active && direction === 'asc' ? 'selected' : ''}>▲</span><span className={active && direction === 'desc' ? 'selected' : ''}>▼</span></span></button></th>
 }
 
 // ─── Background ───────────────────────────────────────────────────────────────
@@ -4041,14 +4041,7 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
   const [deactivating, setDeactivating] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [deactivateError, setDeactivateError] = useState('')
-  const [directoryAccounts, setDirectoryAccounts] = useState<DepartmentAccountSummary[]>([])
   const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
-
-  useEffect(() => {
-    let active = true
-    getDepartmentAccountSummary().then(data => { if (active) setDirectoryAccounts(data) }).catch(() => { if (active) setDirectoryAccounts([]) })
-    return () => { active = false }
-  }, [])
 
   const departmentById = useMemo(
     () => new Map(departments.map(department => [department.id, department.name])),
@@ -4076,7 +4069,6 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
     return counts
   }, [employees])
   const visibleDepartmentSummaries = departments.filter(department => department.is_active && (filterDept === 'all' || String(department.id) === filterDept))
-  const centralAdmins = directoryAccounts.filter(account => account.role === 'admin' && account.department_id === null)
 
   const activeCount = employees.filter(employee => employee.status === 'ACTIVE').length
 
@@ -4134,15 +4126,8 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
             {departments.filter(d => d.is_active).map(d => <option key={d.id} value={d.id}>{d.name} ({departmentCounts.get(d.id) ?? 0} คน)</option>)}
           </AppSelect>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 10, marginTop: 12 }}>
-          {visibleDepartmentSummaries.map(department => {
-            const accounts = directoryAccounts.filter(account => account.department_id === department.id)
-            return <div key={department.id} style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: '#FAFAFC' }}>
-              <div className="flex items-center justify-between gap-2"><strong style={{ fontSize: 13 }}>{department.name}</strong><span className="badge badge-approved">{departmentCounts.get(department.id) ?? 0} คน</span></div>
-              <div style={{ marginTop: 7, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.7 }}>{accounts.length ? accounts.map(account => <div key={account.id}>{account.role === 'admin' ? 'แอดมิน' : 'พนักงานฝ่ายธุรการ'}: <strong>{account.full_name || account.username}</strong></div>) : 'ยังไม่มีบัญชีธุรการหรือแอดมินประจำฝ่าย'}</div>
-            </div>
-          })}
-          {filterDept === 'all' && centralAdmins.length > 0 && <div style={{ padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: '#F7F3FF' }}><strong style={{ fontSize: 13 }}>แอดมินส่วนกลาง</strong><div style={{ marginTop: 7, fontSize: 12, lineHeight: 1.7 }}>{centralAdmins.map(account => <div key={account.id}>{account.full_name || account.username}</div>)}</div></div>}
+        <div className="department-count-list">
+          {visibleDepartmentSummaries.map(department => <div className="department-count-item" key={department.id}><span>{department.name}</span><strong>{departmentCounts.get(department.id) ?? 0} คน</strong></div>)}
         </div>
       </div>
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
@@ -5283,12 +5268,13 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
       <PageHeader title="จัดการผู้ใช้งาน" subtitle="สร้างบัญชีโดยผูกกับข้อมูลพนักงานจริง" actions={<div className="flex gap-2"><button className="btn btn-secondary" aria-busy={refreshing} disabled={refreshing} onClick={() => void refreshUsers()}><BusyLabel busy={refreshing} label="กำลังรีเฟรช…">↻ รีเฟรช</BusyLabel></button><button className="btn btn-secondary" onClick={() => setShowInvite(true)}>✉ สร้างคำเชิญ</button><button className="btn btn-primary" onClick={() => setShowCreate(true)}>+ เพิ่มผู้ใช้งาน</button></div>} />
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         <table className="tbl">
-          <thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อ</th><th>สิทธิ์การใช้งาน</th><th>สิทธิ์อนุมัติเงินเดือน</th><th>สถานะ</th><th>ดำเนินการ</th><th>ลบบัญชี</th></tr></thead>
+          <thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อ</th><th>ฝ่าย</th><th>สิทธิ์การใช้งาน</th><th>สิทธิ์อนุมัติเงินเดือน</th><th>สถานะ</th><th>ดำเนินการ</th><th>ลบบัญชี</th></tr></thead>
           <tbody>
             {users.map(u => (
               <tr key={u.id}>
                 <td style={{ fontFamily: 'monospace', fontSize: 13 }}>{u.username}</td>
                 <td style={{ fontWeight: 500 }}>{u.full_name}</td>
+                <td style={{ color: u.department_name ? 'var(--text-secondary)' : 'var(--text-muted)', fontSize: 12.5 }}>{u.department_name || '–'}</td>
                 <td><span style={{ background: 'var(--purple-100)', color: 'var(--purple-600)', borderRadius: 99, padding: '2px 10px', fontSize: 12, fontWeight: 600 }}>{roleLabel[u.role]}</span></td>
                 <td>{u.role === 'director' ? <span className="badge badge-approved">✓ ตามสิทธิ์ผู้บริหาร</span> : u.role === 'admin' ? <button className={`btn btn-xs ${u.can_approve_payroll ? 'btn-approve' : 'btn-secondary'}`} aria-busy={changingApprovalPermissionId === u.id} disabled={changingApprovalPermissionId !== null} onClick={() => void changeApprovalPermission(u)}><BusyLabel busy={changingApprovalPermissionId === u.id} label="กำลังบันทึก…">{u.can_approve_payroll ? '✓ อนุญาต' : 'ไม่อนุญาต'}</BusyLabel></button> : <span style={{ color: 'var(--text-muted)' }}>–</span>}</td>
                 <td><span className={`badge ${u.is_active ? 'badge-approved' : 'badge-rejected'}`}>{u.is_active ? '● ใช้งานอยู่' : '● ปิดการใช้งาน'}</span></td>

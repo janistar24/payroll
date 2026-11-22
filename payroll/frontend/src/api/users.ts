@@ -10,15 +10,6 @@ export interface SystemUser {
   access_request_id: number | null
 }
 
-export interface DepartmentAccountSummary {
-  id: number
-  username: string
-  full_name: string
-  role: 'hr' | 'admin'
-  department_id: number | null
-  department_name: string | null
-}
-
 async function request(path: string, init?: RequestInit) {
   const options = { ...init, headers: { 'Content-Type': 'application/json', ...authorizationHeaders(), ...(init?.headers ?? {}) } }
   const response = init?.method && init.method !== 'GET'
@@ -30,7 +21,6 @@ async function request(path: string, init?: RequestInit) {
 }
 
 export async function getUsers(): Promise<SystemUser[]> { return (await request('/users')).data }
-export async function getDepartmentAccountSummary(): Promise<DepartmentAccountSummary[]> { return (await request('/employee-directory-summary')).data }
 export async function createSystemUser(input: { username: string; temporary_password: string; employee_id: number; role: SystemUser['role']; can_approve_payroll?: boolean }) { return request('/users', { method: 'POST', body: JSON.stringify(input) }) }
 export async function updatePayrollApprovalPermission(id: number, enabled: boolean) { return request(`/users/${id}/payroll-approval`, { method: 'PATCH', body: JSON.stringify({ enabled }) }) }
 export async function resetSystemUserPassword(id: number, temporary_password: string) { return request(`/users/${id}/reset-password`, { method: 'POST', body: JSON.stringify({ temporary_password }) }) }

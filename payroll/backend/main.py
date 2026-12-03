@@ -500,13 +500,34 @@ class EmployeeSave(BaseModel):
     phone: str | None = Field(default=None, max_length=30)
     bank_name: str | None = Field(default=None, max_length=150)
     bank_account_no: str | None = Field(default=None, max_length=50)
-    base_salary: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+    base_salary: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
 
     @field_validator("national_id")
     @classmethod
     def validate_national_id(cls, value):
-        if not value.isdigit():
+        if not re.fullmatch(r"[0-9]{13}", value):
             raise ValueError("เลขประจำตัวประชาชนต้องเป็นตัวเลข 13 หลัก")
+        return value
+
+    @field_validator("first_name", "last_name")
+    @classmethod
+    def validate_person_name(cls, value):
+        if not re.fullmatch(r"[ก-ฺเ-๎A-Za-z]+", value.strip()):
+            raise ValueError("ชื่อและนามสกุลต้องเป็นภาษาไทยหรืออังกฤษ ไม่มีตัวเลขหรือสัญลักษณ์")
+        return value.strip()
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value):
+        if value and not re.fullmatch(r"[0-9]{9,10}", value):
+            raise ValueError("โทรศัพท์ต้องเป็นตัวเลข 9–10 หลัก ไม่มีขีดหรือช่องว่าง")
+        return value
+
+    @field_validator("bank_account_no")
+    @classmethod
+    def validate_bank_account(cls, value):
+        if value and not re.fullmatch(r"[0-9]+", value):
+            raise ValueError("เลขบัญชีธนาคารต้องเป็นตัวเลขเท่านั้น ไม่มีขีดหรือช่องว่าง")
         return value
 
     @field_validator("employee_type")
@@ -526,10 +547,9 @@ class EmployeeSave(BaseModel):
     @field_validator("email")
     @classmethod
     def validate_required_email(cls, value):
-        normalized = value.strip().lower()
-        if "@" not in normalized or "." not in normalized.rsplit("@", 1)[-1]:
-            raise ValueError("กรุณากรอกอีเมลให้ถูกต้อง")
-        return normalized
+        if not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", value, flags=re.ASCII):
+            raise ValueError("อีเมลต้องเป็นภาษาอังกฤษ ไม่มีช่องว่างหรืออักขระภาษาไทย")
+        return value.lower()
 
     @model_validator(mode="after")
     def validate_employee_type_other(self):
@@ -557,10 +577,7 @@ class EmployeeEmailUpdate(BaseModel):
     @field_validator("email")
     @classmethod
     def validate_email(cls, value):
-        value = value.strip()
-        if "@" not in value or value.startswith("@") or value.endswith("@"):
-            raise ValueError("กรุณากรอกอีเมลให้ถูกต้อง")
-        return value
+        return EmployeeSave.validate_required_email(value)
 
 
 class LoginRequest(BaseModel):

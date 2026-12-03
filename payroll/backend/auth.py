@@ -502,6 +502,9 @@ class AuthService:
             if existing and existing[1] is not None:
                 raise ValueError("เลขประจำตัวประชาชนนี้มีบัญชีผู้ใช้แล้ว")
 
+            salary = employee.get("base_salary")
+            if salary is None or float(salary) <= 0:
+                raise ValueError("ฐานเงินเดือนต้องมากกว่า 0 กรุณาตรวจสอบข้อมูลคำขอสมัคร")
             values = (
                 (employee.get("national_id") or "").strip(), employee.get("prefix"),
                 (employee.get("first_name") or "").strip(), (employee.get("last_name") or "").strip(),
@@ -509,7 +512,7 @@ class AuthService:
                 employee.get("employee_type"), employee.get("employee_type_other"), employee.get("status") or "ACTIVE",
                 employee.get("birth_date"), employee.get("start_date"), employee.get("end_date"),
                 employee.get("email"), employee.get("phone"), employee.get("bank_name"),
-                employee.get("bank_account_no"), employee.get("base_salary") or 0,
+                employee.get("bank_account_no"), salary,
             )
             if existing:
                 employee_id = existing[0]

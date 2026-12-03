@@ -1089,13 +1089,16 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [sessionChoices, setSessionChoices] = useState<AuthSession[]>([])
+  const usernameInvalid = Boolean(username && !/^[A-Za-z0-9._-]+$/.test(username))
+  const passwordInvalid = Boolean(password && !/^[\x21-\x7E]+$/.test(password))
 
   const performLogin = async (replaceSessionId?: string) => {
     setError('')
     if (!username || !password) { setError('กรุณากรอกชื่อผู้ใช้และรหัสผ่าน'); return }
+    if (usernameInvalid || passwordInvalid) { setError('ชื่อผู้ใช้และรหัสผ่านต้องใช้ภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์ที่กำหนด และห้ามเว้นวรรค'); return }
     setLoading(true)
     try {
-      const user: AuthUser = await loginWithDatabase(username.trim(), password, replaceSessionId)
+      const user: AuthUser = await loginWithDatabase(username, password, replaceSessionId)
       if (user.role !== 'hr' && user.role !== 'director' && user.role !== 'admin') {
         clearAccessToken()
         throw new Error('บัญชีนี้ยังไม่มีสิทธิ์ใช้งานในหน้าเว็บ Payroll')
@@ -1143,16 +1146,18 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div>
             <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>ชื่อผู้ใช้</label>
-            <input className="inp" value={username} onChange={e => setUsername(e.target.value)} placeholder="กรอกชื่อผู้ใช้" autoComplete="username" />
+            <input className="inp" aria-invalid={usernameInvalid} value={username} onChange={e => { setUsername(e.target.value); setError('') }} placeholder="กรอกชื่อผู้ใช้" autoComplete="username" />
+            <div style={{ fontSize: 11.5, marginTop: 5, color: usernameInvalid ? '#B42318' : 'var(--text-muted)' }}>ใช้ภาษาอังกฤษ ตัวเลข จุด ขีดกลาง หรือขีดล่าง ห้ามภาษาไทยและช่องว่าง</div>
           </div>
           <div>
             <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>รหัสผ่าน</label>
             <div style={{ position: 'relative' }}>
-              <input className="inp" type={showPw ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="กรอกรหัสผ่าน" autoComplete="current-password" style={{ paddingRight: 44 }} />
+              <input className="inp" aria-invalid={passwordInvalid} type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError('') }} placeholder="กรอกรหัสผ่าน" autoComplete="current-password" style={{ paddingRight: 44 }} />
               <button type="button" onClick={() => setShowPw(!showPw)} style={{ position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16 }}>
                 {showPw ? '◡' : '◠'}
               </button>
             </div>
+            <div style={{ fontSize: 11.5, marginTop: 5, color: passwordInvalid ? '#B42318' : 'var(--text-muted)' }}>ใช้ภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์ ห้ามภาษาไทยและช่องว่าง</div>
           </div>
           {error && <div style={{ background: 'var(--status-rejected-bg)', border: '1px solid var(--status-rejected-border)', borderRadius: 10, padding: '9px 14px', fontSize: 13, color: 'var(--status-rejected-text)' }}>✕ {error}</div>}
           <button className="btn btn-primary" aria-busy={loading} type="submit" disabled={loading} style={{ width: '100%', marginTop: 4, height: 44, fontSize: 15 }}>

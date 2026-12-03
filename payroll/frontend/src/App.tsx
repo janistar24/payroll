@@ -1147,7 +1147,7 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
           <div>
             <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>ชื่อผู้ใช้</label>
             <input className="inp" aria-invalid={usernameInvalid} value={username} onChange={e => { setUsername(e.target.value); setError('') }} placeholder="กรอกชื่อผู้ใช้" autoComplete="username" />
-            <div style={{ fontSize: 11.5, marginTop: 5, color: usernameInvalid ? '#B42318' : 'var(--text-muted)' }}>ใช้ภาษาอังกฤษ ตัวเลข จุด ขีดกลาง หรือขีดล่าง ห้ามภาษาไทยและช่องว่าง</div>
+            {usernameInvalid && <div className="field-error-hint" role="alert">ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษและไม่เว้นวรรค</div>}
           </div>
           <div>
             <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>รหัสผ่าน</label>
@@ -1157,7 +1157,7 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
                 {showPw ? '◡' : '◠'}
               </button>
             </div>
-            <div style={{ fontSize: 11.5, marginTop: 5, color: passwordInvalid ? '#B42318' : 'var(--text-muted)' }}>ใช้ภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์ ห้ามภาษาไทยและช่องว่าง</div>
+            {passwordInvalid && <div className="field-error-hint" role="alert">รหัสผ่านห้ามมีภาษาไทยหรือช่องว่าง</div>}
           </div>
           {error && <div style={{ background: 'var(--status-rejected-bg)', border: '1px solid var(--status-rejected-border)', borderRadius: 10, padding: '9px 14px', fontSize: 13, color: 'var(--status-rejected-text)' }}>✕ {error}</div>}
           <button className="btn btn-primary" aria-busy={loading} type="submit" disabled={loading} style={{ width: '100%', marginTop: 4, height: 44, fontSize: 15 }}>

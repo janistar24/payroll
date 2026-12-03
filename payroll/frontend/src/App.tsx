@@ -4269,6 +4269,13 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
   const [saveError, setSaveError] = useState('')
   const [invalidFields, setInvalidFields] = useState<Set<string>>(new Set())
 
+  const checkInput = (field: string, value: string, complete = false) => setInvalidFields(current => {
+    const next = new Set(current)
+    if (inputFormatInvalid(field, value, complete)) next.add(field)
+    else next.delete(field)
+    return next
+  })
+
   useEffect(() => {
     if (!positionName && emp?.position_id) {
       setPositionName(positions.find(position => position.id === emp.position_id)?.name ?? '')
@@ -4362,7 +4369,7 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
       <div className="card" style={{ padding: 28 }}>
         <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14, color: 'var(--purple-600)', marginBottom: 14, textTransform: 'uppercase', letterSpacing: '0.04em' }}>ข้อมูลส่วนตัว</div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 24 }}>
-          <FormField label="เลขประจำตัวประชาชน" required><input className="inp" aria-invalid={invalidFields.has('national_id')} inputMode="numeric" maxLength={13} value={nationalId} onChange={e => setNationalId(e.target.value.replace(/\D/g, '').slice(0, 13))} /><FieldError field="national_id" invalid={invalidFields.has('national_id')} /></FormField>
+          <FormField label="เลขประจำตัวประชาชน" required><input className="inp" aria-invalid={invalidFields.has('national_id')} inputMode="numeric" value={nationalId} onChange={e => { setNationalId(e.target.value); checkInput('national_id', e.target.value) }} onBlur={() => checkInput('national_id', nationalId, true)} /><FieldError field="national_id" invalid={invalidFields.has('national_id')} /></FormField>
           <FormField label="คำนำหน้า">
             <AppSelect className="inp" value={prefixChoice} onChange={e => setPrefixChoice(e.target.value)}>
               <option value="">ไม่ระบุ</option>
@@ -4373,11 +4380,11 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
           {prefixChoice === 'OTHER' && (
             <FormField label="คำนำหน้าอื่นๆ" required><input className="inp" aria-invalid={invalidFields.has('custom_prefix')} value={customPrefix} onChange={e => setCustomPrefix(e.target.value)} maxLength={20} placeholder="โปรดระบุคำนำหน้า" /></FormField>
           )}
-          <FormField label="ชื่อ" required><input className="inp" aria-invalid={invalidFields.has('first_name')} value={firstName} onChange={e => setFirstName(e.target.value)} placeholder="ชื่อ" /><FieldError field="first_name" invalid={invalidFields.has('first_name')} /></FormField>
-          <FormField label="นามสกุล" required><input className="inp" aria-invalid={invalidFields.has('last_name')} value={lastName} onChange={e => setLastName(e.target.value)} placeholder="นามสกุล" /><FieldError field="last_name" invalid={invalidFields.has('last_name')} /></FormField>
+          <FormField label="ชื่อ" required><input className="inp" aria-invalid={invalidFields.has('first_name')} value={firstName} onChange={e => { setFirstName(e.target.value); checkInput('first_name', e.target.value) }} onBlur={() => checkInput('first_name', firstName, true)} placeholder="ชื่อ" /><FieldError field="first_name" invalid={invalidFields.has('first_name')} /></FormField>
+          <FormField label="นามสกุล" required><input className="inp" aria-invalid={invalidFields.has('last_name')} value={lastName} onChange={e => { setLastName(e.target.value); checkInput('last_name', e.target.value) }} onBlur={() => checkInput('last_name', lastName, true)} placeholder="นามสกุล" /><FieldError field="last_name" invalid={invalidFields.has('last_name')} /></FormField>
           <FormField label="วันเดือนปีเกิด (พ.ศ.)" required><div className={invalidFields.has('birth_date') ? 'field-invalid' : ''}><BuddhistDateInput value={birthDate} onChange={setBirthDate} required /></div></FormField>
-          <FormField label="อีเมล" required><input required className="inp" aria-invalid={invalidFields.has('email')} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="example@muni.go.th" /><FieldError field="email" invalid={invalidFields.has('email')} /></FormField>
-          <FormField label="โทรศัพท์"><input className="inp" aria-invalid={invalidFields.has('phone')} value={phone} onChange={e => setPhone(e.target.value)} /><FieldError field="phone" invalid={invalidFields.has('phone')} /></FormField>
+          <FormField label="อีเมล" required><input required className="inp" aria-invalid={invalidFields.has('email')} type="email" value={email} onChange={e => { setEmail(e.target.value); checkInput('email', e.target.value) }} onBlur={() => checkInput('email', email, true)} placeholder="example@muni.go.th" /><FieldError field="email" invalid={invalidFields.has('email')} /></FormField>
+          <FormField label="โทรศัพท์"><input className="inp" aria-invalid={invalidFields.has('phone')} inputMode="numeric" value={phone} onChange={e => { setPhone(e.target.value); checkInput('phone', e.target.value) }} onBlur={() => checkInput('phone', phone, true)} /><FieldError field="phone" invalid={invalidFields.has('phone')} /></FormField>
         </div>
         <div className="divider" />
         <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14, color: 'var(--purple-600)', marginBottom: 14, textTransform: 'uppercase', letterSpacing: '0.04em' }}>ข้อมูลการทำงาน</div>
@@ -4423,10 +4430,10 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
         <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 14, color: 'var(--purple-600)', marginBottom: 14, textTransform: 'uppercase', letterSpacing: '0.04em' }}>ข้อมูลเงินเดือน</div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
           <FormField label="ฐานเงินเดือน (บาท)" required>
-            <input className="inp" aria-invalid={invalidFields.has('base_salary')} type="number" min="0.01" step="0.01" value={baseSalary} onChange={e => setBaseSalary(e.target.value)} placeholder="0.00" /><FieldError field="base_salary" invalid={invalidFields.has('base_salary')} />
+            <input className="inp" aria-invalid={invalidFields.has('base_salary')} type="number" min="0.01" step="0.01" value={baseSalary} onChange={e => { setBaseSalary(e.target.value); checkInput('base_salary', e.target.value) }} onBlur={() => checkInput('base_salary', baseSalary, true)} placeholder="0.00" /><FieldError field="base_salary" invalid={invalidFields.has('base_salary')} />
           </FormField>
           <FormField label="ธนาคาร"><input className="inp" value={bankName} onChange={e => setBankName(e.target.value)} /></FormField>
-          <FormField label="เลขบัญชีธนาคาร"><input className="inp" aria-invalid={invalidFields.has('bank_account_no')} value={bankAccountNo} onChange={e => setBankAccountNo(e.target.value)} /><FieldError field="bank_account_no" invalid={invalidFields.has('bank_account_no')} /></FormField>
+          <FormField label="เลขบัญชีธนาคาร"><input className="inp" aria-invalid={invalidFields.has('bank_account_no')} inputMode="numeric" value={bankAccountNo} onChange={e => { setBankAccountNo(e.target.value); checkInput('bank_account_no', e.target.value) }} /><FieldError field="bank_account_no" invalid={invalidFields.has('bank_account_no')} /></FormField>
         </div>
         <div className="flex gap-3 justify-end mt-8">
           <button className="btn btn-secondary" onClick={() => setPage('employees')}>ยกเลิก</button>
@@ -4449,7 +4456,7 @@ function FormField({ label, required, children }: { label: string; required?: bo
 }
 
 const INPUT_HINTS: Record<string, string> = {
-  national_id: 'กรอกตัวเลข 13 หลัก ไม่มีขีดหรือช่องว่าง',
+  national_id: 'กรุณากรอกตัวเลข 13 หลัก ไม่มีตัวอักษรหรือช่องว่าง',
   first_name: 'กรอกชื่อด้วยภาษาไทยหรืออังกฤษ ไม่ใส่ตัวเลขหรือสัญลักษณ์',
   last_name: 'กรอกนามสกุลด้วยภาษาไทยหรืออังกฤษ ไม่ใส่ตัวเลขหรือสัญลักษณ์',
   birth_date: 'เลือกวัน เดือน และปีเกิดให้ครบ',
@@ -4461,6 +4468,17 @@ const INPUT_HINTS: Record<string, string> = {
   confirm_password: 'กรอกรหัสผ่านให้ตรงกับช่องด้านบน',
   phone: 'กรอกตัวเลข 9–10 หลัก ไม่ใส่ขีดหรือช่องว่าง',
   bank_account_no: 'กรอกตัวเลขบัญชีเท่านั้น ไม่ใส่ขีดหรือช่องว่าง',
+}
+
+function inputFormatInvalid(field: string, value: string, complete = false): boolean {
+  if (field === 'national_id') return !/^[0-9]*$/.test(value) || value.length > 13 || (complete && value.length !== 13)
+  if (field === 'first_name' || field === 'last_name') return Boolean(value && !/^[ก-ฺเ-๎A-Za-z]+$/.test(value)) || (complete && !value)
+  if (field === 'email') return /[^\x21-\x7E]/.test(value) || (complete && !/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(value))
+  if (field === 'phone') return Boolean(value && (!/^[0-9]*$/.test(value) || value.length > 10 || (complete && value.length < 9)))
+  if (field === 'bank_account_no') return Boolean(value && !/^[0-9]+$/.test(value))
+  if (field === 'base_salary') return Boolean(value && (!Number.isFinite(Number(value)) || Number(value) <= 0)) || (complete && !value)
+  if (field === 'username') return Boolean(value && !/^[A-Za-z0-9._-]+$/.test(value)) || (complete && value.length < 3)
+  return false
 }
 
 function FieldError({ field, invalid }: { field: string; invalid: boolean }) {
@@ -5508,8 +5526,14 @@ function InvitePage({ token }: { token: string }) {
   }, [submitted])
   const set = (key: string, value: string) => {
     setForm(current => ({ ...current, [key]: value }))
-    setInvalidFields(current => { const next = new Set(current); next.delete(key); return next })
+    setInvalidFields(current => { const next = new Set(current); if (inputFormatInvalid(key, value)) next.add(key); else next.delete(key); return next })
   }
+  const checkInviteInput = (key: string, value: string) => setInvalidFields(current => {
+    const next = new Set(current)
+    if (inputFormatInvalid(key, value, true)) next.add(key)
+    else next.delete(key)
+    return next
+  })
   const uniqueDepartments = invite?.departments.filter((department, index, items) => items.findIndex(item => item.name.trim() === department.name.trim()) === index) ?? []
   const save = async (event: React.FormEvent) => {
     event.preventDefault(); setError('')
@@ -5552,7 +5576,7 @@ function InvitePage({ token }: { token: string }) {
       if (message.includes('ถูกใช้แล้ว') || message.includes('หมดอายุ') || message.includes('ถูกส่งข้อมูลแล้ว')) setLinkConsumed(true)
     } finally { setSaving(false) }
   }
-  const field = (key: string, label: string, type = 'text', required = false, extra?: React.InputHTMLAttributes<HTMLInputElement>) => <FormField label={required ? label : `${label} (ไม่บังคับ)`} required={required}><input required={required} aria-invalid={invalidFields.has(key)} className="inp" type={type} value={form[key]} onChange={e => set(key, e.target.value)} {...extra} /><FieldError field={key} invalid={invalidFields.has(key)} /></FormField>
+  const field = (key: string, label: string, type = 'text', required = false, extra?: React.InputHTMLAttributes<HTMLInputElement>) => <FormField label={required ? label : `${label} (ไม่บังคับ)`} required={required}><input {...extra} required={required} aria-invalid={invalidFields.has(key)} className="inp" type={type} value={form[key]} onChange={e => set(key, e.target.value)} onBlur={() => checkInviteInput(key, form[key])} /><FieldError field={key} invalid={invalidFields.has(key)} /></FormField>
   const passwordField = (key: 'password' | 'confirm_password', label: string, visible: boolean, setVisible: (visible: boolean) => void) => <FormField label={label} required><div style={{ position: 'relative' }}><input required minLength={8} aria-invalid={invalidFields.has(key)} className="inp" type={visible ? 'text' : 'password'} value={form[key]} onChange={e => set(key, e.target.value)} style={{ paddingRight: 44 }} /><button type="button" onClick={() => setVisible(!visible)} aria-label={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'} title={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'} style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', border: 0, background: 'transparent', cursor: 'pointer', color: '#6B6480', display: 'grid', placeItems: 'center', padding: 5 }}><EyeIcon off={visible} /></button></div></FormField>
   const roleLabel = (role?: string) => role === 'hr' ? 'พนักงานฝ่ายธุรการ' : role === 'director' ? 'ผู้บริหาร' : 'แอดมิน'
   return <div className="invite-page" style={{ minHeight: '100vh', background: '#F7F6FC', padding: '48px 20px', color: '#202124' }}><div className="invite-card" style={{ maxWidth: 860, margin: 'auto', background: 'white', borderRadius: 20, padding: 32, boxShadow: '0 12px 36px rgba(78,57,138,.10)' }}>

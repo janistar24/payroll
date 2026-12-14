@@ -791,6 +791,14 @@ function compareTableValues(left: unknown, right: unknown) {
   return String(left ?? '').localeCompare(String(right ?? ''), 'th', { numeric: true, sensitivity: 'base' })
 }
 
+function filterEmployeeNames<T>(items: T[], query: string, firstName: (item: T) => string, lastName: (item: T) => string): T[] {
+  const keyword = query.trim().replace(/\s+/g, ' ').toLocaleLowerCase('th-TH')
+  if (!keyword) return items
+  if (keyword.includes(' ')) return items.filter(item => `${firstName(item)} ${lastName(item)}`.toLocaleLowerCase('th-TH').includes(keyword))
+  const byFirstName = items.filter(item => firstName(item).toLocaleLowerCase('th-TH').includes(keyword))
+  return byFirstName.length ? byFirstName : items.filter(item => lastName(item).toLocaleLowerCase('th-TH').includes(keyword))
+}
+
 function SortableTh({ label, sortKey, activeKey, direction, onSort, align = 'left', className }: {
   label: string; sortKey: string; activeKey: string; direction: SortDirection
   onSort: (key: string) => void; align?: 'left' | 'center' | 'right'; className?: string
@@ -2187,11 +2195,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const availableEmployees = allDepartmentEmployees.filter(employee => !includedEmployeeIds.includes(employee.id))
   const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
   const togglePayrollSort = (key: string) => setPayrollSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
-  const visibleEmployees = emps.filter(employee => {
-    const keyword = search.trim().toLowerCase()
-    if (!keyword) return true
-    return `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword)
-  }).sort((left, right) => {
+  const visibleEmployees = filterEmployeeNames(emps, search, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
     const value = (employee: Employee) => {
       const row = rows[employee.id] ?? makeDefaultRow(employee)
       if (payrollSort.key === 'name') return `${employee.title}${employee.firstName} ${employee.lastName}`
@@ -2210,12 +2214,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const inlineCandidates = useMemo(() => {
     const keyword = inlineAddSearch.trim().toLowerCase()
     if (!keyword) return []
-    return availableEmployees.filter(employee =>
-      // One-character searches are useful for names, but every employee code
-      // includes "EMP".  Only begin matching codes after two characters.
-      `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword) ||
-      false
-    ).slice(0, 8)
+    return filterEmployeeNames(availableEmployees, keyword, employee => employee.firstName, employee => employee.lastName).slice(0, 8)
   }, [availableEmployees, inlineAddSearch])
   const loadChangeLog = useCallback(async (silent = false) => {
     if (!dept.databaseId) return
@@ -3468,7 +3467,7 @@ function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptI
     if (filterPeriod !== 'all' && p.id !== filterPeriod) return false
     if (filterDept !== 'all' && d.department !== filterDept) return false
     if (filterStatus !== 'all' && d.status !== filterStatus) return false
-    if (search && !d.department.includes(search)) return false
+    if (search.trim() && !d.department.toLocaleLowerCase('th-TH').includes(search.trim().toLocaleLowerCase('th-TH'))) return false
     return true
   }), [allDepts, filterPeriod, filterDept, filterStatus, search])
 
@@ -3572,7 +3571,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
   const t = useMemo(() => deptTotals(dept), [dept])
   const visibleEmployees = useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    return emps.filter(employee => !keyword || `${employee.firstName} ${employee.lastName}`.toLowerCase().includes(keyword)).sort((left, right) => {
+    return filterEmployeeNames(emps, keyword, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
       const value = (employee: Employee) => {
         const row = dept.rows[employee.id] ?? makeDefaultRow(employee)
         const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: employee.baseSalary, extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, ktb: row.ktb, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
@@ -4057,12 +4056,10 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
     [positions]
   )
 
-  const filtered = useMemo(() => employees.filter(e => {
-    const name = `${e.prefix ?? ''}${e.first_name} ${e.last_name}`
-    if (filterDept !== 'all' && String(e.department_id) !== filterDept) return false
-    if (search && !name.includes(search)) return false
-    return true
-  }).sort((left, right) => {
+  const filtered = useMemo(() => filterEmployeeNames(
+    employees.filter(e => filterDept === 'all' || String(e.department_id) === filterDept),
+    search, e => e.first_name, e => e.last_name,
+  ).sort((left, right) => {
     const value = (employee: DatabaseEmployee) => sort.key === 'name' ? `${employee.prefix ?? ''}${employee.first_name} ${employee.last_name}` : sort.key === 'position' ? (employee.position_id ? positionById.get(employee.position_id) : '') : sort.key === 'department' ? (employee.department_id ? departmentById.get(employee.department_id) : '') : sort.key === 'organization' ? employee.organization_name : sort.key === 'salary' ? Number(employee.base_salary) : sort.key === 'email' ? employee.email : employee.status
     return compareTableValues(value(left), value(right)) * (sort.direction === 'asc' ? 1 : -1)
   }), [employees, search, filterDept, sort, positionById, departmentById])

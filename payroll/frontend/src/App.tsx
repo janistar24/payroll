@@ -2167,6 +2167,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const [changeReason, setChangeReason] = useState('')
   const [pendingNotes, setPendingNotes] = useState<PayrollChangeNote[]>([])
   const [savedNotes, setSavedNotes] = useState<PayrollChangeNote[]>([])
+  const [changeLogLoaded, setChangeLogLoaded] = useState(false)
   const [noteOpen, setNoteOpen] = useState(false)
   const [changeLogLoading, setChangeLogLoading] = useState(false)
   const [latestVersionAvailable, setLatestVersionAvailable] = useState<number | null>(null)
@@ -2222,10 +2223,14 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   }, [availableEmployees, inlineAddSearch])
   const loadChangeLog = useCallback(async (silent = false) => {
     if (!dept.databaseId) return
-    if (!silent) setChangeLogLoading(true)
+    if (!silent) {
+      setChangeLogLoading(true)
+      setChangeLogLoaded(false)
+    }
     try {
       const result = await getPayrollChangeNotes(dept.databaseId)
       setSavedNotes(result.notes)
+      setChangeLogLoaded(true)
       setLatestVersionAvailable(result.current_version > editVersion ? result.current_version : null)
     } catch (error) {
       if (!silent) showToast(error instanceof Error ? error.message : 'โหลดประวัติการแก้ไขไม่สำเร็จ', 'error')
@@ -2350,6 +2355,44 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       ?? fieldCode
   ), [payItemTypes])
 
+  function initialValueForChange(change: PendingPayrollCellChange): number {
+    const original = initialRows.current[change.empId]
+    if (!original) return 0
+    if (change.field && change.field !== 'empId' && change.field !== 'customIncome' && change.field !== 'customDeduction') {
+      return Number(original[change.field])
+    }
+    const values = change.category === 'EARNING' ? original.customIncome : original.customDeduction
+    return values?.[change.fieldCode] ?? 0
+  }
+
+  function isFirstDecemberEntry(change: PendingPayrollCellChange): boolean {
+    return period.year === 2026 && period.month === 12
+      && changeLogLoaded && !changeLogLoading
+      && change.oldValue === 0 && change.newValue > 0
+      && initialValueForChange(change) === 0
+      && !savedNotes.some(note => note.employee_id === change.employeeId && note.field_code === change.fieldCode)
+      && !pendingNotes.some(note => note.employee_id === change.employeeId && note.field_code === change.fieldCode)
+  }
+
+  function applyConfirmedCellChange(change: PendingPayrollCellChange, reason: string): void {
+    if (change.field) setCell(change.empId, change.field, change.newValue)
+    else if (change.category) setCustomCell(change.empId, change.category, change.fieldCode, change.newValue)
+    setPendingNotes(current => {
+      const appended = [...current, {
+        employee_id: change.employeeId,
+        field_code: change.fieldCode,
+        old_value: change.oldValue,
+        new_value: change.newValue,
+        reason,
+      }]
+      if (change.newValue === initialValueForChange(change)) {
+        return appended.filter(note => !(note.employee_id === change.employeeId && note.field_code === change.fieldCode))
+      }
+      return appended
+    })
+    setResetVersion(version => version + 1)
+  }
+
   const requestStandardCellChange = useCallback((empId: string, field: keyof PayrollRow, newValue: number) => {
     const employeeId = employeeDatabaseIdByCode.get(empId)
     const row = rows[empId]
@@ -2363,12 +2406,17 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       showToast('ช่องนี้ไม่ใช่รายการรับหรือรายการหัก', 'error')
       return
     }
-    setPendingCellChange({
+    const change: PendingPayrollCellChange = {
       empId, employeeId, fieldCode, field, label: fieldLabel(fieldCode),
       oldValue: Number(row[field]), newValue,
-    })
+    }
+    if (isFirstDecemberEntry(change)) {
+      applyConfirmedCellChange(change, 'กรอกข้อมูลครั้งแรกในรอบธันวาคม 2569')
+      return
+    }
+    setPendingCellChange(change)
     setChangeReason('')
-  }, [employeeDatabaseIdByCode, fieldLabel, rows, showToast])
+  }, [employeeDatabaseIdByCode, fieldLabel, rows, showToast, changeLogLoaded, changeLogLoading, savedNotes, pendingNotes, period.year, period.month])
 
   const periodStartDate = toIsoDate(new Date(period.year, period.month - 1, 1))
   const periodEndDate = toIsoDate(new Date(period.year, period.month, 0))
@@ -2454,22 +2502,17 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       return
     }
     const values = category === 'EARNING' ? row.customIncome : row.customDeduction
-    setPendingCellChange({
+    const change: PendingPayrollCellChange = {
       empId, employeeId, fieldCode: code, category, label: fieldLabel(code),
       oldValue: values?.[code] ?? 0, newValue,
-    })
-    setChangeReason('')
-  }, [employeeDatabaseIdByCode, fieldLabel, rows, showToast])
-
-  const initialValueForChange = (change: PendingPayrollCellChange) => {
-    const original = initialRows.current[change.empId]
-    if (!original) return 0
-    if (change.field && change.field !== 'empId' && change.field !== 'customIncome' && change.field !== 'customDeduction') {
-      return Number(original[change.field])
     }
-    const values = change.category === 'EARNING' ? original.customIncome : original.customDeduction
-    return values?.[change.fieldCode] ?? 0
-  }
+    if (isFirstDecemberEntry(change)) {
+      applyConfirmedCellChange(change, 'กรอกข้อมูลครั้งแรกในรอบธันวาคม 2569')
+      return
+    }
+    setPendingCellChange(change)
+    setChangeReason('')
+  }, [employeeDatabaseIdByCode, fieldLabel, rows, showToast, changeLogLoaded, changeLogLoading, savedNotes, pendingNotes, period.year, period.month])
 
   const confirmCellChange = () => {
     const change = pendingCellChange
@@ -2479,24 +2522,9 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       showToast('กรุณาระบุเหตุผลการเปลี่ยนแปลง', 'error')
       return
     }
-    if (change.field) setCell(change.empId, change.field, change.newValue)
-    else if (change.category) setCustomCell(change.empId, change.category, change.fieldCode, change.newValue)
-    setPendingNotes(current => {
-      const appended = [...current, {
-        employee_id: change.employeeId,
-        field_code: change.fieldCode,
-        old_value: change.oldValue,
-        new_value: change.newValue,
-        reason,
-      }]
-      if (change.newValue === initialValueForChange(change)) {
-        return appended.filter(note => !(note.employee_id === change.employeeId && note.field_code === change.fieldCode))
-      }
-      return appended
-    })
+    applyConfirmedCellChange(change, reason)
     setPendingCellChange(null)
     setChangeReason('')
-    setResetVersion(version => version + 1)
   }
 
   const cancelCellChange = () => {
@@ -6053,7 +6081,7 @@ export default function App() {
             <PeriodDetail period={activePeriod} setPage={setPage} setActiveDeptId={setActiveDeptId} role={role} />
           )}
           {page === 'dept-table' && activePeriod && activeDept && (
-            <DeptPayrollTable period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast}
+            <DeptPayrollTable key={activeDept.databaseId ?? activeDept.id} period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast}
               databaseEmployees={visibleEmployees} departments={departments} positions={positions} payItemTypes={payItemTypes} setPayItemTypes={setPayItemTypes} reloadPayroll={loadEmployeeData} payrollReferenceReady={payrollReferenceReady} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} currentUserName={userName} />
           )}
           {page === 'director-approvals' && (

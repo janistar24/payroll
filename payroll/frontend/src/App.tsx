@@ -4239,7 +4239,7 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
   organizations: Organization[]
   setPage: (p: Page) => void
   showToast: (msg: string, t?: 'success' | 'error') => void
-  onSaved: (optimisticEmployee: DatabaseEmployee, createdPosition?: Position) => void
+  onSaved: (optimisticEmployee: DatabaseEmployee, createdPosition?: Position) => Promise<void>
   onOrganizationCreated: (organization: Organization) => void
 }) {
   const emp = empId ? employees.find(employee => employee.id === empId) : null
@@ -4340,7 +4340,7 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
       const savedEmployee = empId
         ? await updateEmployee(empId, payload)
         : await createEmployee(payload)
-      onSaved(savedEmployee, resolvedPosition && !existingPosition ? resolvedPosition : undefined)
+      await onSaved(savedEmployee, resolvedPosition && !existingPosition ? resolvedPosition : undefined)
       showToast(empId ? 'อัปเดตข้อมูลพนักงานแล้ว' : 'เพิ่มพนักงานใหม่แล้ว', 'success')
       setPage('employees')
       return true
@@ -6074,7 +6074,7 @@ export default function App() {
           )}
           {page === 'employee-form' && (
             <EmployeeForm empId={editEmpId} employees={databaseEmployees} departments={departments} positions={positions} organizations={organizations}
-              setPage={setPage} showToast={showToast} onSaved={applyEmployeeSaved} onOrganizationCreated={organization => setOrganizations(current => current.some(item => item.id === organization.id) ? current : [...current, organization])} />
+              setPage={setPage} showToast={showToast} onSaved={async (employee, position) => { applyEmployeeSaved(employee, position); await loadEmployeeData() }} onOrganizationCreated={organization => setOrganizations(current => current.some(item => item.id === organization.id) ? current : [...current, organization])} />
           )}
           {page === 'payslip-status' && <PayslipStatus periods={visiblePeriods} onReload={loadEmployeeData} onEmployeeEmailUpdated={updateEmailLocally} showToast={showToast}
             onManageEmployees={() => setPage('employees')} />}

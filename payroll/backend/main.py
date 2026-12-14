@@ -1345,7 +1345,7 @@ def update_employee(employee_id: int, request: EmployeeSave, user=Depends(get_cu
         current_error, current_employee = employees_service.read(employee_id)
         if current_error["Is Error"]:
             raise HTTPException(status_code=404, detail="ไม่พบพนักงาน")
-        if not employees_service.update(employee_id, request):
+        if not employees_service.update(employee_id, request, changed_by_id=user["id"]):
             raise HTTPException(status_code=404, detail="ไม่พบพนักงาน")
         read_error, saved_employee = employees_service.read(employee_id)
         if read_error["Is Error"]:

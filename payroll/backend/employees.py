@@ -166,8 +166,16 @@ class Employees:
             )
             return cursor.fetchone()[0]
 
-    def update(self, employee_id, employee):
+    def update(self, employee_id, employee, changed_by_id=None):
         with self.db.transaction() as cursor:
+            cursor.execute(
+                "SELECT base_salary FROM public.employees WHERE id = %s FOR UPDATE",
+                (employee_id,)
+            )
+            previous = cursor.fetchone()
+            if previous is None:
+                return False
+            previous_salary = previous[0]
             # A blank value comes from the new code-free UI.  Preserve the
             # existing technical identifier so historical payroll links stay intact.
             if not (employee.employee_code or "").strip():
@@ -234,7 +242,50 @@ class Employees:
                     employee_id
                 )
             )
-            return cursor.fetchone() is not None
+            if cursor.fetchone() is None:
+                return False
+
+            if employee.base_salary != previous_salary:
+                # A full-month item follows the employee's directory salary
+                # until its batch is approved. Daily calculations and historic
+                # versions remain period-specific snapshots.
+                cursor.execute(
+                    """
+                    UPDATE public.payroll_items AS item
+                    SET base_salary = %s,
+                        full_month_salary = %s,
+                        total_earnings = item.total_earnings - item.base_salary + %s,
+                        net_pay = item.net_pay - item.base_salary + %s
+                    FROM public.payroll_department_batches AS batch
+                    WHERE item.department_batch_id = batch.id
+                      AND item.employee_id = %s
+                      AND batch.is_current = TRUE
+                      AND batch.status IN ('DRAFT', 'REJECTED')
+                      AND item.calculation_method = 'FULL_MONTH'
+                      AND (item.base_salary = %s OR item.base_salary = 0)
+                    RETURNING item.department_batch_id, item.payroll_period_id
+                    """,
+                    (employee.base_salary, employee.base_salary,
+                     employee.base_salary, employee.base_salary,
+                     employee_id, previous_salary),
+                )
+                affected = cursor.fetchall()
+                if affected:
+                    batch_ids = list({row[0] for row in affected})
+                    period_ids = list({row[1] for row in affected})
+                    cursor.execute(
+                        """UPDATE public.payroll_department_batches
+                           SET edit_version = edit_version + 1,
+                               last_edited_at = NOW(),
+                               last_edited_by_id = %s
+                           WHERE id = ANY(%s)""",
+                        (changed_by_id, batch_ids),
+                    )
+                    cursor.execute(
+                        "UPDATE public.payroll_periods SET updated_at = NOW() WHERE id = ANY(%s)",
+                        (period_ids,),
+                    )
+            return True
 
     def update_status(self, employee_id, status):
         with self.db.transaction() as cursor:

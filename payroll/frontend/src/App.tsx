@@ -397,6 +397,7 @@ const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEm
         // and therefore is no longer returned by the live employee directory.
         return {
           id: item.employee_code,
+          databaseId: item.employee_id,
           title: item.prefix ?? '',
           firstName: item.first_name,
           lastName: item.last_name,
@@ -2180,8 +2181,11 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const inlineAddRef = useRef<HTMLDivElement>(null)
   const inlineDropdownRef = useRef<HTMLDivElement>(null)
   const employeeDatabaseIdByCode = useMemo(
-    () => new Map(databaseEmployees.map(employee => [employee.employee_code, employee.id])),
-    [databaseEmployees],
+    () => new Map([
+      ...deptEmps(dept).filter(employee => employee.databaseId).map(employee => [employee.id, employee.databaseId!] as const),
+      ...databaseEmployees.map(employee => [employee.employee_code, employee.id] as const),
+    ]),
+    [databaseEmployees, dept],
   )
   // A payroll table stays editable in every workflow state except after it has
   // been approved. This includes rejected batches so HR can correct and

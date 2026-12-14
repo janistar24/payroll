@@ -279,6 +279,20 @@ class PayrollWorkflow:
             )
             active_department_salaries = dict(cursor.fetchall())
             salaries = {employee_id: active_department_salaries[employee_id] for employee_id in employee_ids if employee_id in active_department_salaries}
+            # An employee can leave after being included in this period. Keep
+            # their existing payroll row editable without allowing a new
+            # inactive employee to be added to the batch.
+            cursor.execute(
+                """SELECT item.employee_id, COALESCE(item.full_month_salary, item.base_salary)
+                   FROM public.payroll_items item
+                   JOIN public.employees employee ON employee.id = item.employee_id
+                   WHERE item.department_batch_id = %s
+                     AND employee.status <> 'ACTIVE'""",
+                (batch_id,),
+            )
+            for inactive_id, saved_full_salary in cursor.fetchall():
+                if inactive_id in employee_ids:
+                    salaries[inactive_id] = saved_full_salary
             if len(salaries) != len(set(employee_ids)):
                 raise ValueError("พบพนักงานที่ไม่อยู่ในฝ่ายหรือไม่ได้ใช้งาน")
             active_department_employee_ids = set(active_department_salaries)

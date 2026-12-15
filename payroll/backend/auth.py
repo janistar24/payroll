@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import bcrypt
 import jwt
 import hmac
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from DBHelper import DBHelper
@@ -81,6 +81,7 @@ class AuthService:
                 users.email,
                 roles.code AS role,
                 users.can_approve_payroll,
+                users.must_change_password,
                 employees.department_id,
                 departments.name AS department_name
             FROM public.users users
@@ -212,6 +213,7 @@ class AuthService:
                 users.email,
                 roles.code AS role,
                 users.can_approve_payroll,
+                users.must_change_password,
                 employees.department_id,
                 departments.name AS department_name
             FROM public.users users
@@ -268,13 +270,18 @@ class AuthService:
             role = cursor.fetchone()
             if role is None:
                 raise ValueError("ไม่พบสิทธิ์ผู้ใช้งาน")
+            if role_code == "reviewer":
+                cursor.execute("SELECT id FROM public.roles WHERE code = 'reviewer' FOR UPDATE")
+                cursor.execute("SELECT 1 FROM public.users WHERE role_id = %s AND is_active = TRUE", (role[0],))
+                if cursor.fetchone() is not None:
+                    raise ValueError("มีบัญชีผู้ตรวจสอบอยู่แล้ว")
             cursor.execute("SELECT id FROM public.users WHERE employee_id = %s", (employee_id,))
             if cursor.fetchone() is not None:
                 raise ValueError("พนักงานคนนี้มีบัญชีผู้ใช้งานแล้ว")
             full_name = f"{employee[1] or ''}{employee[2]} {employee[3]}".strip()
             cursor.execute(
-                """INSERT INTO public.users (username, password_hash, full_name, email, role_id, employee_id, is_active, can_approve_payroll, created_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, NOW()) RETURNING id""",
+                """INSERT INTO public.users (username, password_hash, full_name, email, role_id, employee_id, is_active, can_approve_payroll, must_change_password, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, TRUE, NOW()) RETURNING id""",
                 (username, password_hash, full_name, employee[4], role[0], employee_id, bool(can_approve_payroll and role_code == "admin")),
             )
             return cursor.fetchone()[0]
@@ -299,10 +306,27 @@ class AuthService:
                 (bool(enabled), user_id),
             )
 
+    def assign_reviewer(self, user_id):
+        """Promote an existing employee-linked account without duplicating the employee."""
+        with self.db.transaction() as cursor:
+            cursor.execute("SELECT id FROM public.roles WHERE code = 'reviewer' FOR UPDATE")
+            reviewer_role = cursor.fetchone()
+            if reviewer_role is None:
+                raise ValueError("ฐานข้อมูลยังไม่มีสิทธิ์ผู้ตรวจสอบ")
+            cursor.execute("SELECT id, employee_id FROM public.users WHERE id = %s FOR UPDATE", (user_id,))
+            target = cursor.fetchone()
+            if target is None or target[1] is None:
+                raise ValueError("ต้องเลือกบัญชีที่เชื่อมกับข้อมูลพนักงาน")
+            cursor.execute("SELECT id FROM public.users WHERE role_id = %s AND is_active = TRUE AND id <> %s", (reviewer_role[0], user_id))
+            if cursor.fetchone() is not None:
+                raise ValueError("มีบัญชีผู้ตรวจสอบอยู่แล้ว")
+            cursor.execute("UPDATE public.users SET role_id = %s, can_approve_payroll = FALSE WHERE id = %s", (reviewer_role[0], user_id))
+            cursor.execute("UPDATE public.user_sessions SET revoked_at = NOW() WHERE user_id = %s", (user_id,))
+
     def reset_password(self, user_id, temporary_password):
         password_hash = bcrypt.hashpw(temporary_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
         with self.db.transaction() as cursor:
-            cursor.execute("UPDATE public.users SET password_hash = %s WHERE id = %s RETURNING id", (password_hash, user_id))
+            cursor.execute("UPDATE public.users SET password_hash = %s, must_change_password = TRUE WHERE id = %s RETURNING id", (password_hash, user_id))
             if cursor.fetchone() is None:
                 raise ValueError("ไม่พบบัญชีผู้ใช้")
 
@@ -365,7 +389,15 @@ class AuthService:
             if record is None or not bcrypt.checkpw(current_password.encode("utf-8"), record[0].encode("utf-8")):
                 raise ValueError("รหัสผ่านปัจจุบันไม่ถูกต้อง")
             password_hash = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-            cursor.execute("UPDATE public.users SET password_hash = %s WHERE id = %s", (password_hash, user_id))
+            cursor.execute("UPDATE public.users SET password_hash = %s, must_change_password = FALSE WHERE id = %s", (password_hash, user_id))
+
+    def change_username(self, user_id, username):
+        with self.db.transaction() as cursor:
+            cursor.execute("UPDATE public.users SET username = %s WHERE id = %s RETURNING id", (username, user_id))
+            if cursor.fetchone() is None:
+                raise ValueError("ไม่พบบัญชีผู้ใช้")
+            # Existing JWTs contain the old username for audit attribution.
+            cursor.execute("UPDATE public.user_sessions SET revoked_at = NOW() WHERE user_id = %s", (user_id,))
 
     def create_invite(self, email, role, actor_id):
         return self.create_invites(email, role, actor_id, 1)[0]
@@ -627,6 +659,12 @@ auth_service = AuthService()
 
 
 def get_current_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme)
 ):
-    return auth_service.current_user(credentials)
+    user = auth_service.current_user(credentials)
+    if user.get("must_change_password") and request.url.path not in {
+        "/api/auth/me", "/api/auth/change-password", "/api/auth/logout"
+    }:
+        raise HTTPException(status_code=403, detail="กรุณาเปลี่ยนรหัสผ่านชั่วคราวก่อนใช้งาน")
+    return user

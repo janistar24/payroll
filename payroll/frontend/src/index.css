@@ -465,6 +465,7 @@ select.inp {
 }
 .badge-draft    { background: var(--status-draft-bg);    color: var(--status-draft-text);    border-color: var(--status-draft-border); }
 .badge-pending  { background: var(--status-pending-bg);  color: var(--status-pending-text);  border-color: var(--status-pending-border); }
+.badge-review_pending { background: var(--status-pending-bg); color: var(--status-pending-text); border-color: var(--status-pending-border); }
 .badge-approved { background: var(--status-approved-bg); color: var(--status-approved-text); border-color: var(--status-approved-border); }
 .badge-rejected { background: var(--status-rejected-bg); color: var(--status-rejected-text); border-color: var(--status-rejected-border); }
 .badge-closed   { background: var(--status-closed-bg);   color: var(--status-closed-text);   border-color: var(--status-closed-border); }

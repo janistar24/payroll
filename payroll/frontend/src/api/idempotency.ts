@@ -21,7 +21,11 @@ export async function idempotentFetch(url: string, init: RequestInit, operationK
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       const response = await fetch(url, { ...init, headers })
-      const retryable = response.status === 409 || [502, 503, 504].includes(response.status)
+      // 409 is retried only while the first attempt is still running (the server
+      // then sends a request_id).  Any other 409 is a final answer.
+      const stillProcessing = response.status === 409
+        && Boolean((await response.clone().json().catch(() => null))?.request_id)
+      const retryable = stillProcessing || [502, 503, 504].includes(response.status)
       if (!retryable) sessionStorage.removeItem(storageKey)
       if (!retryable || attempt === 3) return response
     } catch (error) {

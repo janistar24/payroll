@@ -22,6 +22,9 @@ export interface PayrollBatchRecord {
   department_id: number
   department_name: string
   status: string
+  review_state?: 'NOT_REQUIRED' | 'PENDING_REVIEW' | 'REVIEWED'
+  reviewed_by_name?: string | null
+  reviewed_at?: string | null
   submitted_by_name: string | null
   submitted_by_id?: number | null
   submitted_at: string | null
@@ -192,7 +195,7 @@ export async function restorePayrollBatchVersion(batchId: number, sourceBatchId:
   return (await response.json()).data as { batch_id: number }
 }
 
-export async function payrollBatchAction(batchId: number, action: 'submit' | 'approve' | 'reject', expected_version: number, reject_reason?: string): Promise<void> {
+export async function payrollBatchAction(batchId: number, action: 'submit' | 'review' | 'approve' | 'reject', expected_version: number, reject_reason?: string): Promise<void> {
   const response = await idempotentFetch(`${API_URL}/payroll_department_batches/${batchId}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authorizationHeaders() }, body: JSON.stringify({ action, reject_reason, expected_version }) }, `POST:/payroll_department_batches/${batchId}/action:${action}:v${expected_version}`)
   if (!response.ok) return parseError(response, `เปลี่ยนสถานะเงินเดือนไม่สำเร็จ: ${response.status}`)
 }

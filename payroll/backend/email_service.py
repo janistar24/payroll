@@ -339,6 +339,12 @@ class PayslipEmailService:
             self._set_status(payroll_item_id, "FAILED", "พนักงานไม่มีอีเมล")
             raise ValueError("พนักงานไม่มีอีเมล")
 
+        try:
+            self._email_pdf_password(item)
+        except ValueError as error:
+            self._set_status(payroll_item_id, "FAILED", str(error))
+            raise
+
         month_names = ["", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"]
         month_label = f"{month_names[item['month']]} {item['year'] + 543}"
         employee_name = f"{item['prefix'] or ''}{item['first_name']} {item['last_name']}"

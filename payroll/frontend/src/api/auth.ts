@@ -8,6 +8,7 @@ export interface AuthUser {
   email: string | null
   role: string
   can_approve_payroll: boolean
+  must_change_password: boolean
   department_id: number | null
   department_name: string | null
 }
@@ -58,6 +59,13 @@ export async function logoutCurrentSession(): Promise<void> {
 export function authorizationHeaders(): Record<string, string> {
   const token = getAccessToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
+export async function getCurrentUser(): Promise<AuthUser> {
+  const response = await fetch(`${API_URL}/auth/me`, { headers: authorizationHeaders(), cache: 'no-store' })
+  if (response.status === 401) throw new Error('SESSION_EXPIRED')
+  if (!response.ok) throw new Error('SERVICE_UNAVAILABLE')
+  return (await response.json()).data as AuthUser
 }
 
 export type SessionStatus = 'active' | 'replaced' | 'expired' | 'unavailable'

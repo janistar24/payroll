@@ -6,6 +6,7 @@ import json
 import csv
 import io
 import re
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -169,7 +170,9 @@ async def prevent_duplicate_mutations(request: Request, call_next):
     try:
         response = await call_next(request)
         body = b"".join([chunk async for chunk in response.body_iterator])
-        if response.status_code < 500:
+        # Only a successful result is replayed.  A rejected request changed
+        # nothing, so the same request id must be allowed to run again.
+        if response.status_code < 400:
             try:
                 saved_result = json.loads(body.decode("utf-8")) if body else {}
                 if isinstance(saved_result, dict):
@@ -196,6 +199,18 @@ def warm_database_connections():
     """Move connection setup out of the first login request."""
     try:
         db.warm_pool()
+        reviewer_columns, _ = db.fetch(
+            """SELECT COUNT(*) FROM information_schema.columns
+               WHERE table_schema = 'public' AND
+                 ((table_name = 'users' AND column_name = 'must_change_password') OR
+                  (table_name = 'payroll_department_batches' AND column_name = 'review_state'))"""
+        )
+        if reviewer_columns[0][0] != 2:
+            statements = (Path(__file__).parent / 'migrations' / '029_payroll_reviewer.sql').read_text(encoding='utf-8').split(';')
+            with db.transaction() as cursor:
+                for statement in statements:
+                    if statement.strip():
+                        cursor.execute(statement)
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:
@@ -618,7 +633,7 @@ class UserCreateRequest(BaseModel):
     @field_validator("role")
     @classmethod
     def validate_role(cls, value):
-        if value not in {"hr", "director", "admin"}:
+        if value not in {"hr", "director", "admin", "reviewer"}:
             raise ValueError("สิทธิ์ผู้ใช้งานไม่ถูกต้อง")
         return value
 
@@ -644,6 +659,15 @@ class PasswordChangeRequest(BaseModel):
     @classmethod
     def validate_new_password(cls, value):
         return _validate_new_password(value)
+
+
+class UsernameChangeRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=100)
+
+    @field_validator('username')
+    @classmethod
+    def validate_username(cls, value):
+        return _validate_new_username(value)
 
 
 class InviteCreateRequest(BaseModel):
@@ -819,7 +843,7 @@ class PayrollBatchAction(BaseModel):
 
     @model_validator(mode="after")
     def validate_rejection_reason(self):
-        if self.action not in {"submit", "approve", "reject"}:
+        if self.action not in {"submit", "review", "approve", "reject"}:
             raise ValueError("คำสั่งเปลี่ยนสถานะไม่ถูกต้อง")
         if self.action == "reject" and not (self.reject_reason or "").strip():
             raise ValueError("กรุณาระบุเหตุผลที่ส่งกลับแก้ไข")
@@ -833,7 +857,7 @@ class AnnouncementCreate(BaseModel):
 
 
 def _require_payroll_role(user):
-    if user["role"] not in {"hr", "director", "admin", "finance", "dept_head"}:
+    if user["role"] not in {"hr", "director", "admin", "reviewer", "finance", "dept_head"}:
         raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์เข้าถึงข้อมูลเงินเดือน")
 
 
@@ -846,7 +870,7 @@ def _department_scope(user):
 
 
 def _require_global_payroll_role(user):
-    if user["role"] not in {"director", "admin", "finance"}:
+    if user["role"] not in {"director", "admin", "reviewer", "finance"}:
         raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์ดูข้อมูลเงินเดือนทุกฝ่าย")
 
 
@@ -1141,6 +1165,17 @@ def reset_user_password(user_id: int, request: PasswordResetRequest, user=Depend
         raise HTTPException(status_code=400, detail=str(error))
 
 
+@app.post("/api/users/{user_id}/assign-reviewer")
+def assign_reviewer(user_id: int, user=Depends(get_current_user)):
+    _require_admin(user)
+    try:
+        auth_service.assign_reviewer(user_id)
+        audit_logger.log(user["id"], "ASSIGN_REVIEWER", "user", user_id)
+        return {"success": True}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
 @app.delete("/api/users/{user_id}")
 def delete_user(user_id: int, user=Depends(get_current_user)):
     try:
@@ -1191,6 +1226,18 @@ def change_my_password(request: PasswordChangeRequest, user=Depends(get_current_
         auth_service.change_password(user["id"], request.current_password, request.new_password)
         audit_logger.log(user["id"], "CHANGE_PASSWORD", "user", user["id"])
         return {"success": True}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
+@app.patch("/api/auth/username")
+def change_my_username(request: UsernameChangeRequest, user=Depends(get_current_user)):
+    try:
+        auth_service.change_username(user["id"], request.username)
+        audit_logger.log(user["id"], "CHANGE_USERNAME", "user", user["id"], {"new_username": request.username})
+        return {"success": True}
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail="ชื่อผู้ใช้นี้ถูกใช้งานแล้ว")
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
 
@@ -1484,7 +1531,7 @@ def get_payroll_sync_version(user=Depends(get_current_user)):
                        COALESCE((
                            SELECT STRING_AGG(
                                CONCAT_WS(':', batch.id, batch.status, batch.edit_version,
-                                   batch.is_current, batch.submitted_at, batch.approved_at,
+                                   batch.is_current, batch.submitted_at, batch.review_state, batch.reviewed_at, batch.approved_at,
                                    batch.reject_reason),
                                '|' ORDER BY batch.id
                            )
@@ -1776,6 +1823,8 @@ def delete_payroll_period(period_id: int, user=Depends(get_current_user)):
 
 @app.post("/api/payroll_department_batches/{batch_id}/revisions", status_code=201)
 def create_payroll_revision(batch_id: int, request: PayrollRevisionCreate, user=Depends(get_current_user)):
+    if user["role"] == "reviewer":
+        raise HTTPException(status_code=403, detail="ผู้ตรวจสอบไม่สามารถแก้ไขรอบเงินเดือนได้")
     batch = _ensure_batch_access(batch_id, user)
     try:
         revision_id = payroll_workflow_service.create_revision(batch_id, request.revision_type, request.reason, user["id"])
@@ -1825,6 +1874,8 @@ def restore_payroll_batch_version(batch_id: int, source_batch_id: int, user=Depe
 @app.put("/api/payroll_department_batches/{batch_id}/items")
 def save_payroll_batch_items(batch_id: int, request: PayrollBatchSave, user=Depends(get_current_user)):
     try:
+        if user["role"] == "reviewer":
+            raise HTTPException(status_code=403, detail="ผู้ตรวจสอบดูข้อมูลได้ แต่แก้ไขตารางเงินเดือนไม่ได้")
         batch = _ensure_batch_access(batch_id, user)
         edit_version = payroll_workflow_service.save_batch_items(
             batch_id,
@@ -1916,9 +1967,22 @@ def get_payroll_batch_version(batch_id: int, user=Depends(get_current_user)):
 @app.post("/api/payroll_department_batches/{batch_id}/action")
 def change_payroll_batch_status(batch_id: int, request: PayrollBatchAction, user=Depends(get_current_user)):
     try:
-        batch = _ensure_batch_access(batch_id, user, allow_approval=request.action in {"approve", "reject"})
+        batch = _ensure_batch_access(batch_id, user, allow_approval=request.action == "approve" or (request.action == "reject" and user["role"] != "reviewer"))
+        if request.action == "submit" and user["role"] not in {"hr", "admin"}:
+            raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ส่งรอบเงินเดือน")
+        if request.action == "review" and user["role"] != "reviewer":
+            raise HTTPException(status_code=403, detail="เฉพาะผู้ตรวจสอบเท่านั้นที่ส่งต่อผู้บริหารได้")
+        if request.action == "reject":
+            review_state, _ = db.fetch("SELECT review_state FROM public.payroll_department_batches WHERE id = %s", (batch_id,))
+            if not review_state:
+                raise HTTPException(status_code=404, detail="ไม่พบรายการฝ่ายของรอบเงินเดือน")
+            required_role = "reviewer" if review_state[0][0] == "PENDING_REVIEW" else "director"
+            if user["role"] != required_role and not (required_role == "director" and user["role"] == "admin" and user.get("can_approve_payroll")):
+                raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ส่งกลับแก้ไขในขั้นตอนนี้")
+        if request.action == "approve" and user["role"] == "reviewer":
+            raise HTTPException(status_code=403, detail="ผู้ตรวจสอบไม่สามารถอนุมัติรอบเงินเดือนได้")
         is_authorized_admin = user["role"] == "admin" and bool(user.get("can_approve_payroll"))
-        if request.action in {"approve", "reject"} and batch.get("submitted_by_id") == user["id"] and not is_authorized_admin:
+        if request.action in {"approve", "reject"} and user["role"] != "reviewer" and batch.get("submitted_by_id") == user["id"] and not is_authorized_admin:
             raise HTTPException(status_code=403, detail="ไม่สามารถอนุมัติหรือส่งกลับแก้ไขรายการที่ตนเองส่งอนุมัติได้")
         payroll_workflow_service.change_batch_status(
             batch_id, request.action, user["id"], request.reject_reason.strip() if request.reject_reason else None,
@@ -1941,6 +2005,8 @@ def change_payroll_batch_status(batch_id: int, request: PayrollBatchAction, user
 @app.post("/api/payslip-email-deliveries/{payroll_item_id}/send")
 def send_payslip_email(payroll_item_id: int, user=Depends(get_current_user)):
     try:
+        if user["role"] == "reviewer":
+            raise HTTPException(status_code=403, detail="ผู้ตรวจสอบไม่สามารถส่งสลิปเงินเดือนได้")
         _ensure_payroll_item_access(payroll_item_id, user)
         recipient = payslip_email_service.send_payslip(payroll_item_id)
         audit_logger.log(user["id"], "SEND_EMAIL", "payroll_item", payroll_item_id, {"recipient": recipient})
@@ -1956,7 +2022,7 @@ def send_payslip_email(payroll_item_id: int, user=Depends(get_current_user)):
 @app.get("/api/payslip-email-deliveries/{payroll_item_id}/pdf")
 def view_payslip_pdf(payroll_item_id: int, user=Depends(get_current_user)):
     try:
-        if user["role"] not in {"hr", "director", "admin"}:
+        if user["role"] not in {"hr", "director", "admin", "reviewer"}:
             raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์ดูสลิปเงินเดือน")
         _ensure_payroll_item_access(payroll_item_id, user)
         from fastapi.responses import Response
@@ -2044,7 +2110,7 @@ def get_pay_item_types(user=Depends(get_current_user)):
 def create_pay_item_type(request: PayItemTypeCreate, user=Depends(get_current_user)):
     try:
         _require_payroll_role(user)
-        if user["role"] == "director":
+        if user["role"] in {"director", "reviewer"}:
             raise HTTPException(status_code=403, detail="ผู้บริหารไม่สามารถเพิ่มประเภทรายการเงินเดือนได้")
         item_type = pay_item_types_service.create(request.name, request.category)
         audit_logger.log(user["id"], "CREATE_PAY_ITEM_TYPE", "pay_item_type", item_type["id"], {"name": item_type["name"], "category": item_type["category"]})
@@ -2061,7 +2127,7 @@ def create_pay_item_type(request: PayItemTypeCreate, user=Depends(get_current_us
 def rename_pay_item_type(item_type_id: int, request: PayItemTypeRename, user=Depends(get_current_user)):
     try:
         _require_payroll_role(user)
-        if user["role"] == "director":
+        if user["role"] in {"director", "reviewer"}:
             raise HTTPException(status_code=403, detail="ผู้บริหารไม่สามารถแก้ไขประเภทรายการเงินเดือนได้")
         item_type = pay_item_types_service.rename(item_type_id, request.name)
         audit_logger.log(user["id"], "RENAME_PAY_ITEM_TYPE", "pay_item_type", item_type_id, {"name": item_type["name"]})
@@ -2078,7 +2144,7 @@ def rename_pay_item_type(item_type_id: int, request: PayItemTypeRename, user=Dep
 def update_payroll_batch_columns(batch_id: int, request: PayrollBatchColumnsUpdate, user=Depends(get_current_user)):
     try:
         batch = _ensure_batch_access(batch_id, user)
-        if user["role"] == "director":
+        if user["role"] in {"director", "reviewer"}:
             raise HTTPException(status_code=403, detail="ผู้บริหารไม่สามารถแก้ไขประเภทรายการเงินเดือนได้")
         codes = payroll_workflow_service.update_visible_columns(
             batch_id, batch["department_id"], request.codes, user["id"]

@@ -16,8 +16,8 @@ import {
 } from './api/employees'
 import { createPosition, getPositions, type Position } from './api/positions'
 import { getAppData } from './api/bootstrap'
-import { checkCurrentSession, clearAccessToken, getAuthSessions, loginWithDatabase, logoutCurrentSession, revokeAuthSession, SessionLimitError, type AuthSession, type AuthUser } from './api/auth'
-import { activateSystemUser, approveAccessRequest, changeMyPassword, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
+import { checkCurrentSession, clearAccessToken, getAccessToken, getCurrentUser, getAuthSessions, loginWithDatabase, logoutCurrentSession, revokeAuthSession, SessionLimitError, type AuthSession, type AuthUser } from './api/auth'
+import { activateSystemUser, approveAccessRequest, assignReviewer, changeMyPassword, changeMyUsername, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
 import { getInvite, submitInvite, type InviteData } from './api/invites'
 import { createPayrollPeriod, createPayrollRevision, deletePayrollPeriod, getPayrollBatchHistory, getPayrollBatchVersion, getPayrollChangeNotes, getPayrollSyncVersion, getPayslipPdf, payrollBatchAction, restorePayrollBatchVersion, savePayrollBatchItems, sendPayslipEmail, type PayrollBatchRecord, type PayrollChangeNote, type PayrollPeriodRecord } from './api/payroll'
 import { createPayItemType, renamePayItemType, savePayrollBatchColumns, type PayItemType } from './api/payItemTypes'
@@ -44,8 +44,8 @@ import { createOrganization, type Organization } from './api/organizations'
 import { getAnnualTaxReport, getMonthlyPayrollReport, type AnnualReportType, type AnnualTaxRow, type MonthlyPayrollRow } from './api/annualTax'
 // ─── Types ────────────────────────────────────────────────────────────────────
 
-type Role = 'hr' | 'director' | 'admin'
-type DeptStatus = 'draft' | 'pending' | 'approved' | 'rejected' | 'closed'
+type Role = 'hr' | 'director' | 'admin' | 'reviewer'
+type DeptStatus = 'draft' | 'review_pending' | 'pending' | 'approved' | 'rejected' | 'closed'
 type EmailStatus = 'waiting' | 'sending' | 'sent' | 'failed'
 type PayslipDeliveryRow = {
   period: PayrollPeriod
@@ -85,6 +85,7 @@ type Page =
   | 'period-detail'
   | 'dept-table'
   | 'director-approvals'
+  | 'reviewer-approvals'
   | 'director-detail'
   | 'employees'
   | 'employee-form'
@@ -156,6 +157,8 @@ interface DeptPayroll {
   submittedAt?: string
   approvedBy?: string
   approvedAt?: string
+  reviewedBy?: string
+  reviewedAt?: string
   rejectedAt?: string
   rejectionReason?: string
   updatedAt: string
@@ -323,7 +326,8 @@ const periodLabel = (p: PayrollPeriod) => `${MONTH_TH[p.month]} ${p.year + 543}`
 const BATCH_STATUS_MAP: Record<string, DeptStatus> = {
   DRAFT: 'draft', SUBMITTED: 'pending', APPROVED: 'approved', REJECTED: 'rejected', PAID: 'closed',
 }
-const batchStatus = (status: string): DeptStatus => BATCH_STATUS_MAP[status] ?? 'draft'
+const batchStatus = (status: string, reviewState?: string): DeptStatus =>
+  status === 'SUBMITTED' && reviewState === 'PENDING_REVIEW' ? 'review_pending' : BATCH_STATUS_MAP[status] ?? 'draft'
 
 const databaseEmployeeToPayrollEmployee = (employee: DatabaseEmployee, departments: Department[], positions: Position[]): Employee => ({
   id: employee.employee_code, databaseId: employee.id,
@@ -414,10 +418,11 @@ const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEm
       })
       return {
         id: String(batch.id), databaseId: batch.id, periodId: String(record.id), department: batch.department_name,
-        status: batchStatus(batch.status), rows, submittedBy: batch.submitted_by_name ?? undefined,
+        status: batchStatus(batch.status, batch.review_state), rows, submittedBy: batch.submitted_by_name ?? undefined,
         submittedById: batch.submitted_by_id ?? undefined,
         submittedAt: batch.submitted_at ?? undefined, approvedBy: batch.approved_by_name ?? undefined,
-        approvedAt: batch.approved_at ?? undefined, rejectionReason: batch.reject_reason ?? undefined,
+        approvedAt: batch.approved_at ?? undefined, reviewedBy: batch.reviewed_by_name ?? undefined,
+        reviewedAt: batch.reviewed_at ?? undefined, rejectionReason: batch.reject_reason ?? undefined,
         updatedAt: batch.approved_at ?? batch.submitted_at ?? batch.created_at,
         emailStatuses,
         emailItemIds,
@@ -463,10 +468,11 @@ const mapPayrollHistoryBatch = (batch: PayrollBatchRecord, period: PayrollPeriod
   })
   return {
     id: String(batch.id), databaseId: batch.id, periodId: period.id, department: batch.department_name,
-    status: batchStatus(batch.status), rows, submittedBy: batch.submitted_by_name ?? undefined,
+    status: batchStatus(batch.status, batch.review_state), rows, submittedBy: batch.submitted_by_name ?? undefined,
     submittedById: batch.submitted_by_id ?? undefined,
     submittedAt: batch.submitted_at ?? undefined, approvedBy: batch.approved_by_name ?? undefined,
-    approvedAt: batch.approved_at ?? undefined, rejectionReason: batch.reject_reason ?? undefined,
+    approvedAt: batch.approved_at ?? undefined, reviewedBy: batch.reviewed_by_name ?? undefined,
+    reviewedAt: batch.reviewed_at ?? undefined, rejectionReason: batch.reject_reason ?? undefined,
     updatedAt: batch.approved_at ?? batch.submitted_at ?? batch.created_at, employees,
     revisionNumber: batch.revision_number ?? 0, revisionType: batch.revision_type ?? undefined,
     revisionReason: batch.revision_reason ?? undefined, revisionCreatedBy: batch.revision_created_by_name ?? undefined,
@@ -483,6 +489,9 @@ const escapeMarkup = (value: unknown) => String(value ?? '')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#039;')
 
+// Work in satang so that half a satang always rounds up, as it does on the server.
+const dailySalary = (monthly: number, baseDays: number, payableDays: number) =>
+  Math.round(Math.round(monthly * 100) * payableDays / baseDays) / 100
 const payrollBaseSalary = (e: Employee, r: PayrollRow) => Number.isFinite(r.periodBaseSalary) ? Number(r.periodBaseSalary) : e.baseSalary
 const rowGross = (e: Employee, r: PayrollRow) => payrollBaseSalary(e, r) + r.extra + r.posAllowance + Object.values(r.customIncome ?? {}).reduce((sum, value) => sum + value, 0)
 const rowDeduct = (r: PayrollRow) => r.debtKTB + r.tax + r.social + r.funeral + r.ktb + r.gsb + Object.values(r.customDeduction ?? {}).reduce((sum, value) => sum + value, 0)
@@ -749,6 +758,15 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
 }
 
 const deptEmps = (dept: DeptPayroll) => dept.employees ?? []
+// Custom pay items that carry money in this batch. They are part of the totals,
+// so read-only tables must show a column for each of them.
+const usedCustomPayItems = (dept: DeptPayroll, payItemTypes: PayItemType[], key: 'customIncome' | 'customDeduction') => {
+  const totals = new Map<string, number>()
+  deptEmps(dept).forEach(employee => Object.entries(dept.rows[employee.id]?.[key] ?? {}).forEach(([code, value]) => {
+    if (value) totals.set(code, (totals.get(code) ?? 0) + value)
+  }))
+  return [...totals].map(([code, total]) => ({ code, total, name: payItemTypes.find(item => item.code === code)?.name ?? code }))
+}
 const deptTotals = (dept: DeptPayroll) => {
   const emps = deptEmps(dept)
   let totalBase = 0, totalExtra = 0, totalPos = 0, totalGross = 0, totalDebtKTB = 0, totalTax = 0, totalSocial = 0, totalFuneral = 0, totalKTB = 0, totalGSB = 0, totalDeduct = 0, totalNet = 0
@@ -777,11 +795,11 @@ const periodTotals = (p: PayrollPeriod) => {
 }
 
 const statusLabel: Record<DeptStatus, string> = {
-  draft: 'แบบร่าง', pending: 'รออนุมัติ', approved: 'อนุมัติแล้ว', rejected: 'ไม่อนุมัติ', closed: 'ปิดรอบแล้ว',
+  draft: 'แบบร่าง', review_pending: 'รอผู้ตรวจสอบ', pending: 'รอผู้บริหารอนุมัติ', approved: 'อนุมัติแล้ว', rejected: 'ส่งกลับแก้ไข', closed: 'ปิดรอบแล้ว',
 }
 
 function StatusBadge({ s }: { s: DeptStatus }) {
-  const dot: Record<DeptStatus, string> = { draft:'●', pending:'◔', approved:'✓', rejected:'✕', closed:'■' }
+  const dot: Record<DeptStatus, string> = { draft:'●', review_pending:'◔', pending:'◔', approved:'✓', rejected:'✕', closed:'■' }
   return <span className={`badge badge-${s}`}>{dot[s]} {statusLabel[s]}</span>
 }
 
@@ -823,7 +841,10 @@ function Background() {
 // ─── Toast ────────────────────────────────────────────────────────────────────
 
 function Toast({ msg, type, onClose }: { msg: string; type?: 'success' | 'error' | 'info'; onClose: () => void }) {
-  useEffect(() => { const t = setTimeout(onClose, 3500); return () => clearTimeout(t) }, [onClose])
+  // The parent passes a new callback on every render; do not restart the timer for it.
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  useEffect(() => { const t = setTimeout(() => onCloseRef.current(), 3500); return () => clearTimeout(t) }, [])
   return (
     <div className={`toast ${type === 'success' ? 'toast-success' : type === 'error' ? 'toast-error' : ''}`}>
       <span>{type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ'}</span>
@@ -867,6 +888,14 @@ function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page:
     { id: 'payslip-status', label: 'สถานะการส่งอีเมล', icon: '📨' },
     { id: 'annual-tax', label: 'รายงาน', icon: '📊' },
   ]
+  const reviewerNav: NavEntry[] = [
+    { id: 'dashboard', label: 'หน้าหลัก', icon: '🏠' },
+    { id: 'reviewer-approvals', label: 'ตรวจเงินเดือน', icon: '✅' },
+    { id: 'periods', label: 'รอบเงินเดือน', icon: '📅' },
+    { id: 'employees', label: 'พนักงาน', icon: '👥' },
+    { id: 'payslip-status', label: 'สถานะการส่งอีเมล', icon: '📨' },
+    { id: 'annual-tax', label: 'รายงาน', icon: '📊' },
+  ]
   const adminNav: NavEntry[] = [
     { id: 'dashboard',     label: 'หน้าหลัก', icon: '🏠' },
     ...(canApprovePayroll ? [{ id: 'director-approvals' as Page, label: 'อนุมัติเงินเดือน', icon: '✅' }] : []),
@@ -877,7 +906,7 @@ function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page:
     { id: 'admin-users',   label: 'จัดการผู้ใช้งาน', icon: '👤' },
     { id: 'admin-logs',    label: 'บันทึกการใช้งาน', icon: '🛡️' },
   ]
-  const navItems = role === 'hr' ? hrNav : role === 'director' ? dirNav : adminNav
+  const navItems = role === 'hr' ? hrNav : role === 'director' ? dirNav : role === 'reviewer' ? reviewerNav : adminNav
 
   return (
     <aside className="sidebar flex flex-col" style={{ width: 220, minWidth: 220, height: '100vh', position: 'sticky', top: 0, flexShrink: 0 }}>
@@ -894,7 +923,7 @@ function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page:
       {/* Nav */}
       <nav className="flex-1 px-3 py-3 overflow-y-auto">
         {navItems.map(n => (
-          <button key={n.id} className={`nav-item ${page === n.id || (page === 'period-detail' && n.id === 'periods') || (page === 'dept-table' && n.id === 'periods') || (page === 'director-detail' && n.id === 'director-approvals') || (page === 'employee-form' && n.id === 'employees') ? 'active' : ''}`}
+          <button key={n.id} className={`nav-item ${page === n.id || (page === 'period-detail' && n.id === 'periods') || (page === 'dept-table' && n.id === 'periods') || (page === 'director-detail' && n.id === (role === 'reviewer' ? 'reviewer-approvals' : 'director-approvals')) || (page === 'employee-form' && n.id === 'employees') ? 'active' : ''}`}
             onClick={() => setPage(n.id)}>
             <span style={{ fontSize: 15, width: 20, textAlign: 'center' }}>{n.icon}</span>
             <span>{n.label}</span>
@@ -1091,7 +1120,7 @@ function CategoryDonut({ title, total, items, tone }: {
 
 // ─── Login Page ───────────────────────────────────────────────────────────────
 
-function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: string, name: string, role: Role, department: string | null, canApprovePayroll: boolean) => void; notice?: string }) {
+function LoginPage({ onLogin, notice = '' }: { onLogin: (user: AuthUser) => void; notice?: string }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPw, setShowPw] = useState(false)
@@ -1108,12 +1137,12 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
     setLoading(true)
     try {
       const user: AuthUser = await loginWithDatabase(username, password, replaceSessionId)
-      if (user.role !== 'hr' && user.role !== 'director' && user.role !== 'admin') {
+      if (user.role !== 'hr' && user.role !== 'director' && user.role !== 'admin' && user.role !== 'reviewer') {
         clearAccessToken()
         throw new Error('บัญชีนี้ยังไม่มีสิทธิ์ใช้งานในหน้าเว็บ Payroll')
       }
       setSessionChoices([])
-      onLogin(user.id, user.username, user.full_name || user.username, user.role, user.department_name, user.role === 'director' || (user.role === 'admin' && user.can_approve_payroll))
+      onLogin(user)
     } catch (loginError) {
       if (loginError instanceof SessionLimitError) setSessionChoices(loginError.sessions)
       else setError(loginError instanceof Error ? loginError.message : 'เข้าสู่ระบบไม่สำเร็จ')
@@ -1154,14 +1183,14 @@ function LoginPage({ onLogin, notice = '' }: { onLogin: (id: number, user: strin
         {/* Form */}
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div>
-            <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>ชื่อผู้ใช้</label>
-            <input className="inp" aria-invalid={usernameInvalid} value={username} onChange={e => { setUsername(e.target.value); setError('') }} placeholder="กรอกชื่อผู้ใช้" autoComplete="username" />
+            <label htmlFor="payflow-login-username" style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>ชื่อผู้ใช้</label>
+            <input id="payflow-login-username" name="username" className="inp" aria-invalid={usernameInvalid} value={username} onChange={e => { setUsername(e.target.value); setError('') }} placeholder="กรอกชื่อผู้ใช้" autoComplete="username" />
             {usernameInvalid && <div className="field-error-hint" role="alert">ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษและไม่เว้นวรรค</div>}
           </div>
           <div>
-            <label style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>รหัสผ่าน</label>
+            <label htmlFor="payflow-login-password" style={{ display: 'block', fontSize: 13, fontWeight: 600, color: '#1A1A1A', marginBottom: 6 }}>รหัสผ่าน</label>
             <div style={{ position: 'relative' }}>
-              <input className="inp" aria-invalid={passwordInvalid} type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError('') }} placeholder="กรอกรหัสผ่าน" autoComplete="current-password" style={{ paddingRight: 44 }} />
+              <input id="payflow-login-password" name="password" className="inp" aria-invalid={passwordInvalid} type={showPw ? 'text' : 'password'} value={password} onChange={e => { setPassword(e.target.value); setError('') }} placeholder="กรอกรหัสผ่าน" autoComplete="current-password" style={{ paddingRight: 44 }} />
               <button type="button" onClick={() => setShowPw(!showPw)} style={{ position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', fontSize: 16 }}>
                 {showPw ? '◡' : '◠'}
               </button>
@@ -1380,6 +1409,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
     { label: 'ฐานเงินเดือน', value: currentTotals.base, color: '#7C4DCC' },
     { label: 'เงินเพิ่ม', value: dashboardRows.reduce((sum, row) => sum + row.extra, 0), color: '#A78BFA' },
     { label: 'เงินประจำตำแหน่ง', value: dashboardRows.reduce((sum, row) => sum + row.posAllowance, 0), color: '#D8CCFF' },
+    { label: 'รายการรับอื่น ๆ', value: dashboardRows.reduce((sum, row) => sum + Object.values(row.customIncome ?? {}).reduce((total, value) => total + value, 0), 0), color: '#5B3E9E' },
   ]
   const deductionCategories = [
     { label: 'ชำระหนี้ KTB', value: dashboardRows.reduce((sum, row) => sum + row.debtKTB, 0), color: '#E66B62' },
@@ -1387,6 +1417,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
     { label: 'ประกันสังคม', value: dashboardRows.reduce((sum, row) => sum + row.social, 0), color: '#F6C8C3' },
     { label: 'ฌาปนกิจ', value: dashboardRows.reduce((sum, row) => sum + row.funeral, 0), color: '#F9DEDA' },
     { label: 'ธนาคาร', value: dashboardRows.reduce((sum, row) => sum + row.ktb + row.gsb, 0), color: '#EBC1B9' },
+    { label: 'รายการหักอื่น ๆ', value: dashboardRows.reduce((sum, row) => sum + rowDeduct(row) - (row.debtKTB + row.tax + row.social + row.funeral + row.ktb + row.gsb), 0), color: '#C2463D' },
   ]
   // `periods` is already filtered by the API for the signed-in role.  This
   // keeps HR within its own department and Director/Admin across all departments.
@@ -1457,9 +1488,9 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
     { step: '②', icon: '🧾', label: 'จัดทำข้อมูลเงินเดือน', action: () => setPage('periods') },
     { step: '③', icon: '✅', label: 'ตรวจสอบสถานะอนุมัติ', action: focusApprovalStatus },
     { step: '④', icon: '👤', label: 'จัดการผู้ใช้งาน', action: () => setPage('admin-users') },
-  ] : role === 'director' ? [
+  ] : role === 'director' || role === 'reviewer' ? [
     { step: '①', icon: '📋', label: 'ตรวจสอบรอบเงินเดือน', action: () => setPage('periods') },
-    { step: '②', icon: '✅', label: 'ตรวจสอบสถานะอนุมัติ', action: focusApprovalStatus },
+    { step: '②', icon: '✅', label: role === 'reviewer' ? 'ตรวจเงินเดือน' : 'ตรวจสอบสถานะอนุมัติ', action: role === 'reviewer' ? () => setPage('reviewer-approvals') : focusApprovalStatus },
     { step: '③', icon: '👥', label: 'ดูข้อมูลพนักงาน', action: () => setPage('employees') },
     { step: '④', icon: '🗂️', label: 'ดูประวัติรอบเงินเดือน', action: () => setPage('periods') },
   ] : []
@@ -1639,7 +1670,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
       </section>
 
       {/* Recent list */}
-      <div ref={recentPeriodsRef} className={`card dashboard-recent-periods ${(role === 'director' || role === 'admin') ? 'dashboard-recent-periods-detailed' : ''} ${isRecentPeriodsHighlighted ? 'is-highlighted' : ''}`} style={{ padding: 24 }}>
+      <div ref={recentPeriodsRef} className={`card dashboard-recent-periods ${(role === 'director' || role === 'reviewer' || role === 'admin') ? 'dashboard-recent-periods-detailed' : ''} ${isRecentPeriodsHighlighted ? 'is-highlighted' : ''}`} style={{ padding: 24 }}>
         <div className="flex items-center justify-between mb-4">
           <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>รายการรอบเงินเดือนล่าสุด{reportDepartment ? ` · ${reportDepartment}` : ''}</div>
           <button className="btn btn-ghost btn-sm" style={{ color: 'var(--purple-600)' }} onClick={() => setPage('periods')}>ดูทั้งหมด →</button>
@@ -1654,7 +1685,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                 <th style={{ textAlign: 'right' }}>รายการรับรวม (บาท)</th>
                 <th style={{ textAlign: 'right' }}>ยอดรับสุทธิรวม (บาท)</th>
                 <th>สถานะ</th>
-                {(role === 'director' || role === 'admin') && <th style={{ width: 54, textAlign: 'center' }} aria-label="ดูสถานะแยกฝ่าย" />}
+                {(role === 'director' || role === 'reviewer' || role === 'admin') && <th style={{ width: 54, textAlign: 'center' }} aria-label="ดูสถานะแยกฝ่าย" />}
               </tr>
             </thead>
             <tbody>
@@ -1701,7 +1732,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                       <td>
                         <span className={`badge badge-${periodStatus.type}`} title="ดูรายละเอียดสถานะแยกฝ่ายจากปุ่มลูกศรด้านขวา">{periodStatus.label}</span>
                       </td>
-                      {(role === 'director' || role === 'admin') && (
+                      {(role === 'director' || role === 'reviewer' || role === 'admin') && (
                         <td style={{ textAlign: 'center' }}>
                           <button
                             className="btn btn-ghost btn-sm"
@@ -1716,7 +1747,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                         </td>
                       )}
                     </tr>
-                    {(isExpanded || isDashboardPrinting) && (role === 'director' || role === 'admin') && (
+                    {(isExpanded || isDashboardPrinting) && (role === 'director' || role === 'reviewer' || role === 'admin') && (
                       <tr key={`${period.id}-approval-drawer`} className="dashboard-approval-drawer">
                         <td colSpan={7} style={{ padding: '14px 16px 18px', background: '#FAF9FF' }}>
                           <div className="flex items-center justify-between gap-3" style={{ marginBottom: 10 }}>
@@ -1919,7 +1950,7 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
   const toggleSort = (key: string) => setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
   const sortedDepartments = useMemo(() => [...period.depts].sort((left, right) => {
     const leftTotals = deptTotals(left), rightTotals = deptTotals(right)
-    const value = (dept: DeptPayroll, totals: ReturnType<typeof deptTotals>) => sort.key === 'department' ? dept.department : sort.key === 'count' ? totals.count : sort.key === 'gross' ? totals.totalGross : sort.key === 'deduct' ? totals.totalDeduct : sort.key === 'net' ? totals.totalNet : sort.key === 'status' ? statusLabel[dept.status] : dept.updatedAt
+    const value = (dept: DeptPayroll, totals: ReturnType<typeof deptTotals>) => sort.key === 'department' ? dept.department : sort.key === 'count' ? totals.count : sort.key === 'gross' ? totals.totalGross : sort.key === 'deduct' ? totals.totalDeduct : sort.key === 'net' ? totals.totalNet : sort.key === 'status' ? statusLabel[dept.status] : dept.lastEditedAt ?? dept.updatedAt
     return compareTableValues(value(left, leftTotals), value(right, rightTotals)) * (sort.direction === 'asc' ? 1 : -1)
   }), [period.depts, sort])
   return (
@@ -1965,7 +1996,7 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
                   <td className="num">{thb(dt.totalDeduct)}</td>
                   <td className="num total">{thb(dt.totalNet)}</td>
                   <td><StatusBadge s={d.status} /></td>
-                  <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatBuddhistDate(d.updatedAt)}</td>
+                  <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>{formatBuddhistDate(d.lastEditedAt ?? d.updatedAt)}</td>
                   <td>
                     <div className="flex items-center gap-1">
                       {(role === 'hr' || role === 'admin') && (d.status === 'draft' || d.status === 'rejected') && (
@@ -1973,7 +2004,7 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
                           {d.status === 'rejected' ? 'แก้ไข' : 'เริ่มกรอก'}
                         </button>
                       )}
-                      {(d.status === 'pending' || d.status === 'approved' || d.status === 'closed') && (
+                      {(role === 'reviewer' || d.status === 'review_pending' || d.status === 'pending' || d.status === 'approved' || d.status === 'closed') && (
                         <button className="btn btn-secondary btn-xs" onClick={() => { setActiveDeptId(d.id); setPage(role !== 'hr' ? 'director-detail' : 'dept-table') }}>ดู</button>
                       )}
                     </div>
@@ -2119,6 +2150,8 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     const activeDirectoryIds = allDepartmentEmployees
       .filter(employee => employee.status === 'active' && !excludedIds.has(employee.id))
       .map(employee => employee.id)
+    // An approved batch is a snapshot: later hires must not appear in it.
+    if (dept.status === 'approved' || dept.status === 'closed') return savedEmployeeIds
     return Array.from(new Set([...savedEmployeeIds, ...activeDirectoryIds]))
   })
   const [excludedEmployeeIds, setExcludedEmployeeIds] = useState<string[]>(() => dept.excludedEmployeeIds ?? [])
@@ -2162,6 +2195,9 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const [submitting, setSubmitting] = useState(false)
   const [resetVersion, setResetVersion] = useState(0)
   const [editVersion, setEditVersion] = useState(dept.editVersion ?? 0)
+  // Updated synchronously on save, so an in-flight check never compares the
+  // server version with the version we had before our own save.
+  const editVersionRef = useRef(editVersion)
   const [pendingCellChange, setPendingCellChange] = useState<PendingPayrollCellChange | null>(null)
   const [salaryCalculation, setSalaryCalculation] = useState<SalaryCalculationDraft | null>(null)
   const [changeReason, setChangeReason] = useState('')
@@ -2231,7 +2267,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       const result = await getPayrollChangeNotes(dept.databaseId)
       setSavedNotes(result.notes)
       setChangeLogLoaded(true)
-      setLatestVersionAvailable(result.current_version > editVersion ? result.current_version : null)
+      setLatestVersionAvailable(result.current_version > editVersionRef.current ? result.current_version : null)
     } catch (error) {
       if (!silent) showToast(error instanceof Error ? error.message : 'โหลดประวัติการแก้ไขไม่สำเร็จ', 'error')
     } finally {
@@ -2244,16 +2280,18 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     if (loadedPropVersion.current === incomingVersion) return
     loadedPropVersion.current = incomingVersion
     const excludedIds = new Set(dept.excludedEmployeeIds ?? [])
+    const isSnapshot = dept.status === 'approved' || dept.status === 'closed'
     const savedIds = Array.from(new Set([
       ...Object.keys(dept.rows),
-      ...allDepartmentEmployees
+      ...(isSnapshot ? [] : allDepartmentEmployees
         .filter(employee => employee.status === 'active' && !excludedIds.has(employee.id))
-        .map(employee => employee.id),
+        .map(employee => employee.id)),
     ]))
     const freshRows = Object.fromEntries(savedIds.map(id => {
       const employee = allDepartmentEmployees.find(item => item.id === id)
       return [id, dept.rows[id] ?? (employee ? makeDefaultRow(employee) : initialRows.current[id])]
     }).filter(([, row]) => Boolean(row))) as Record<string, PayrollRow>
+    editVersionRef.current = incomingVersion
     setEditVersion(incomingVersion)
     setIncludedEmployeeIds(savedIds)
     setExcludedEmployeeIds(dept.excludedEmployeeIds ?? [])
@@ -2264,7 +2302,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     setDirty(false)
     setEditing(false)
     setResetVersion(version => version + 1)
-  }, [allDepartmentEmployees, dept.editVersion, dept.excludedEmployeeIds, dept.rows])
+  }, [allDepartmentEmployees, dept.editVersion, dept.excludedEmployeeIds, dept.rows, dept.status])
 
   useEffect(() => {
     void loadChangeLog()
@@ -2454,7 +2492,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       if (!salaryCalculation.reason.trim()) { showToast('กรุณาระบุเหตุผลการจ่ายเงินเดือนไม่เต็มเดือน', 'error'); return }
     }
     const periodBaseSalary = salaryCalculation.method === 'DAILY'
-      ? Math.round((employee.baseSalary / salaryCalculation.baseDays) * salaryCalculation.payableDays * 100) / 100
+      ? dailySalary(employee.baseSalary, salaryCalculation.baseDays, salaryCalculation.payableDays)
       : employee.baseSalary
     const employeeId = employeeDatabaseIdByCode.get(employee.id)
     const oldValue = payrollBaseSalary(employee, rows[employee.id])
@@ -2646,8 +2684,9 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       if (!original || !current) return count
       const customChanges = [...new Set([...Object.keys(original.customIncome ?? {}), ...Object.keys(current.customIncome ?? {}), ...Object.keys(original.customDeduction ?? {}), ...Object.keys(current.customDeduction ?? {})])]
         .filter(code => (original.customIncome?.[code] ?? original.customDeduction?.[code] ?? 0) !== (current.customIncome?.[code] ?? current.customDeduction?.[code] ?? 0)).length
-      const salaryModeChanged = original.salaryCalculationMethod !== current.salaryCalculationMethod
-      return count + editableFields.filter(field => original[field] !== current[field]).length + (salaryModeChanged ? 1 : 0) + customChanges
+      const calculationFields: Array<keyof PayrollRow> = ['salaryCalculationMethod', 'salaryCalculationBaseDays', 'salaryPayableDays', 'salaryCalculationStartDate', 'salaryCalculationEndDate', 'salaryCalculationReason']
+      const calculationChanged = calculationFields.some(field => original[field] !== current[field])
+      return count + editableFields.filter(field => original[field] !== current[field]).length + (calculationChanged ? 1 : 0) + customChanges
     }, 0)
     return added + removed + editedCells
   }, [includedEmployeeIds, rows])
@@ -2678,6 +2717,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       }
     })
     const result = await savePayrollBatchItems(dept.databaseId, payload, pendingNotes, editVersion)
+    editVersionRef.current = result.edit_version
     setEditVersion(result.edit_version)
     return result.edit_version
   }
@@ -2838,12 +2878,12 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       await payrollBatchAction(dept.databaseId, 'submit', submittedVersion)
       setPeriods(current => current.map(savedPeriod => savedPeriod.id !== period.id ? savedPeriod : {
         ...savedPeriod,
-        depts: savedPeriod.depts.map(savedDept => savedDept.id === dept.id ? { ...savedDept, status: 'pending', submittedById: currentUserId ?? undefined, submittedBy: currentUserName, submittedAt: new Date().toISOString() } : savedDept),
+        depts: savedPeriod.depts.map(savedDept => savedDept.id === dept.id ? { ...savedDept, status: 'review_pending', submittedById: currentUserId ?? undefined, submittedBy: currentUserName, submittedAt: new Date().toISOString() } : savedDept),
       }))
       setDirty(false)
       setShowSubmitModal(false)
-      showToast('บันทึกและส่งอนุมัติเรียบร้อยแล้ว', 'success')
-      setPage(canApprovePayroll ? 'director-detail' : 'dept-table')
+      showToast('บันทึกและส่งให้ผู้ตรวจสอบแล้ว', 'success')
+      setPage('dept-table')
       void reloadPayroll().catch(() => undefined)
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'ส่งอนุมัติไม่สำเร็จ', 'error')
@@ -2869,7 +2909,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     : undefined
   const salaryCalculationAmount = salaryCalculation && salaryCalculationEmployee
     ? salaryCalculation.method === 'DAILY'
-      ? Math.round((salaryCalculationEmployee.baseSalary / Math.max(1, salaryCalculation.baseDays)) * salaryCalculation.payableDays * 100) / 100
+      ? dailySalary(salaryCalculationEmployee.baseSalary, Math.max(1, salaryCalculation.baseDays), salaryCalculation.payableDays)
       : salaryCalculationEmployee.baseSalary
     : 0
 
@@ -2972,10 +3012,12 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
         ]} />}
         actions={!isReadonly ? (
           <>
-            {dept.status !== 'pending' && <button className="btn btn-primary" aria-busy={saving} onClick={() => void save().then(saved => { if (saved) setShowSubmitModal(true) })} disabled={saving}><BusyLabel busy={saving} label="กำลังบันทึก…">บันทึกและส่งอนุมัติ</BusyLabel></button>}
+            {dept.status !== 'pending' && dept.status !== 'review_pending' ? <button className="btn btn-primary" aria-busy={saving} onClick={() => void save().then(saved => { if (saved) setShowSubmitModal(true) })} disabled={saving}><BusyLabel busy={saving} label="กำลังบันทึก…">บันทึกและส่งตรวจ</BusyLabel></button> : <StatusBadge s={dept.status} />}
           </>
         ) : <StatusBadge s={dept.status} />}
       />
+
+      <PayrollApprovalSteps status={dept.status} reviewedBy={dept.reviewedBy} reviewedAt={dept.reviewedAt} />
 
       {/* Rejection notice */}
       {dept.status === 'rejected' && dept.rejectionReason && (
@@ -3467,11 +3509,11 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
               ))}
             </div>
             <div style={{ background: 'var(--status-pending-bg)', border: '1px solid var(--status-pending-border)', borderRadius: 10, padding: '10px 14px', fontSize: 12.5, color: 'var(--status-pending-text)' }}>
-              หลังจากส่งอนุมัติแล้ว ท่านจะไม่สามารถแก้ไขข้อมูลได้ จนกว่าผู้บริหารจะไม่อนุมัติหรือส่งกลับมาแก้ไข
+              ระบบจะส่งข้อมูลไปให้ผู้ตรวจสอบก่อน จากนั้นจึงส่งต่อผู้บริหารเพื่ออนุมัติ
             </div>
             <div className="flex gap-3 justify-end">
               <button className="btn btn-secondary" disabled={submitting} onClick={() => setShowSubmitModal(false)}>ยกเลิก</button>
-              <button className="btn btn-primary" aria-busy={submitting} disabled={submitting} onClick={submitForApproval}><BusyLabel busy={submitting} label="กำลังส่ง…">ยืนยันส่งอนุมัติ</BusyLabel></button>
+              <button className="btn btn-primary" aria-busy={submitting} disabled={submitting} onClick={submitForApproval}><BusyLabel busy={submitting} label="กำลังส่ง…">ยืนยันส่งตรวจ</BusyLabel></button>
             </div>
           </div>
         </Modal>
@@ -3482,17 +3524,17 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
 
 // ─── Director Approvals ───────────────────────────────────────────────────────
 
-function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptId }: {
-  periods: PayrollPeriod[]; setPage: (p: Page) => void; setActivePeriodId: (id: string) => void; setActiveDeptId: (id: string) => void;
+function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptId, reviewer = false }: {
+  periods: PayrollPeriod[]; setPage: (p: Page) => void; setActivePeriodId: (id: string) => void; setActiveDeptId: (id: string) => void; reviewer?: boolean;
 }) {
   const [filterPeriod, setFilterPeriod] = useState('all')
   const [filterDept, setFilterDept] = useState('all')
-  const [filterStatus, setFilterStatus] = useState<DeptStatus | 'all'>('pending')
+  const [filterStatus, setFilterStatus] = useState<DeptStatus | 'all'>(reviewer ? 'review_pending' : 'pending')
   const [search, setSearch] = useState('')
 
   const allDepts = useMemo(() =>
-    periods.flatMap(p => p.depts.map(d => ({ period: p, dept: d }))),
-    [periods]
+    periods.flatMap(p => p.depts.filter(d => reviewer ? d.status === 'review_pending' : (d.status === 'pending' || d.status === 'approved' || d.status === 'closed' || (d.status === 'rejected' && Boolean(d.reviewedAt)))).map(d => ({ period: p, dept: d }))),
+    [periods, reviewer]
   )
 
   const filtered = useMemo(() => allDepts.filter(({ period: p, dept: d }) => {
@@ -3505,7 +3547,7 @@ function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptI
 
   return (
     <div className="anim">
-      <PageHeader title="อนุมัติเงินเดือน" subtitle="ตรวจสอบและอนุมัติข้อมูลเงินเดือนแยกตามฝ่าย" />
+      <PageHeader title={reviewer ? 'ตรวจเงินเดือน' : 'อนุมัติเงินเดือน'} subtitle={reviewer ? 'ตรวจข้อมูลเงินเดือนทุกฝ่ายก่อนส่งต่อผู้บริหาร' : 'ตรวจสอบและอนุมัติข้อมูลเงินเดือนแยกตามฝ่าย'} />
       {/* Filters */}
       <div className="card" style={{ padding: '14px 18px', marginBottom: 16 }}>
         <div className="flex items-center gap-3 flex-wrap">
@@ -3520,11 +3562,11 @@ function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptI
           </AppSelect>
           <AppSelect className="inp" style={{ maxWidth: 160 }} value={filterStatus} onChange={e => setFilterStatus(e.target.value as DeptStatus | 'all')}>
             <option value="all">ทุกสถานะ</option>
-            <option value="pending">รออนุมัติ</option>
-            <option value="approved">อนุมัติแล้ว</option>
-            <option value="rejected">ไม่อนุมัติ</option>
+            <option value={reviewer ? 'review_pending' : 'pending'}>{reviewer ? 'รอผู้ตรวจสอบ' : 'รอผู้บริหารอนุมัติ'}</option>
+            {!reviewer && <option value="approved">อนุมัติแล้ว</option>}
+            {!reviewer && <option value="rejected">ส่งกลับแก้ไข</option>}
           </AppSelect>
-          <button className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setFilterPeriod('all'); setFilterDept('all'); setFilterStatus('pending') }}>ล้างตัวกรอง</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setFilterPeriod('all'); setFilterDept('all'); setFilterStatus(reviewer ? 'review_pending' : 'pending') }}>ล้างตัวกรอง</button>
         </div>
       </div>
       {/* Table */}
@@ -3576,9 +3618,21 @@ function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptI
 
 // ─── Director Detail ──────────────────────────────────────────────────────────
 
-function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPayroll, payItemTypes, canApprovePayroll, currentUserId, canManagePayroll }: {
+function PayrollApprovalSteps({ status, reviewedBy, reviewedAt }: { status: DeptStatus; reviewedBy?: string; reviewedAt?: string }) {
+  const submitted = status !== 'draft' && status !== 'rejected'
+  const reviewed = Boolean(reviewedAt)
+  const approved = status === 'approved' || status === 'closed'
+  const legacy = !reviewed && (status === 'pending' || approved)
+  return <div aria-label="ขั้นตอนการพิจารณารอบเงินเดือน" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--text-secondary)', fontSize: 12.5, marginBottom: 14 }}>
+    <span style={{ color: submitted ? '#15803D' : 'var(--text-muted)' }}>{submitted ? '✓' : '○'} ส่งข้อมูลเงินเดือน</span><span>›</span>
+    <span style={{ color: reviewed ? '#15803D' : status === 'review_pending' ? 'var(--purple-600)' : 'var(--text-muted)' }}>{reviewed ? '✓' : legacy ? '–' : '○'} {legacy ? 'รอบเดิมไม่มีขั้นผู้ตรวจสอบ' : `ตรวจสอบโดยผู้ตรวจสอบ${reviewed && reviewedBy ? ` (${reviewedBy})` : ''}`}</span><span>›</span>
+    <span style={{ color: approved ? '#15803D' : status === 'pending' ? 'var(--purple-600)' : 'var(--text-muted)' }}>{approved ? '✓' : '○'} อนุมัติโดยผู้บริหาร</span>
+  </div>
+}
+
+function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPayroll, payItemTypes, canApprovePayroll, currentUserId, canManagePayroll, reviewer = false }: {
   period: PayrollPeriod; dept: DeptPayroll; setPeriods: React.Dispatch<React.SetStateAction<PayrollPeriod[]>>;
-  setPage: (p: Page) => void; showToast: (msg: string, t?: 'success' | 'error') => void; reloadPayroll: () => Promise<void>; payItemTypes: PayItemType[]; canApprovePayroll: boolean; currentUserId: number | null; canManagePayroll: boolean;
+  setPage: (p: Page) => void; showToast: (msg: string, t?: 'success' | 'error') => void; reloadPayroll: () => Promise<void>; payItemTypes: PayItemType[]; canApprovePayroll: boolean; currentUserId: number | null; canManagePayroll: boolean; reviewer?: boolean;
 }) {
   const emps = useMemo(() => deptEmps(dept), [dept])
   const [showApproveModal, setShowApproveModal] = useState(false)
@@ -3601,12 +3655,14 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
   const [tableSort, setTableSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
 
   const t = useMemo(() => deptTotals(dept), [dept])
+  const customIncomeColumns = usedCustomPayItems(dept, payItemTypes, 'customIncome')
+  const customDeductionColumns = usedCustomPayItems(dept, payItemTypes, 'customDeduction')
   const visibleEmployees = useMemo(() => {
     const keyword = search.trim().toLowerCase()
     return filterEmployeeNames(emps, keyword, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
       const value = (employee: Employee) => {
         const row = dept.rows[employee.id] ?? makeDefaultRow(employee)
-        const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: employee.baseSalary, extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, ktb: row.ktb, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
+        const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: payrollBaseSalary(employee, row), extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, ktb: row.ktb, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
         return values[tableSort.key]
       }
       return compareTableValues(value(left), value(right)) * (tableSort.direction === 'asc' ? 1 : -1)
@@ -3661,13 +3717,13 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
     setProcessingDecision(true)
     try {
       if (!dept.databaseId) throw new Error('ไม่พบรหัสรายการฝ่ายในฐานข้อมูล')
-      await payrollBatchAction(dept.databaseId, 'approve', dept.editVersion ?? 0)
+      await payrollBatchAction(dept.databaseId, reviewer ? 'review' : 'approve', dept.editVersion ?? 0)
       setPeriods(current => current.map(savedPeriod => savedPeriod.id !== period.id ? savedPeriod : {
         ...savedPeriod,
-        depts: savedPeriod.depts.map(savedDept => savedDept.id === dept.id ? { ...savedDept, status: 'approved' } : savedDept),
+        depts: savedPeriod.depts.map(savedDept => savedDept.id === dept.id ? { ...savedDept, status: reviewer ? 'pending' : 'approved' } : savedDept),
       }))
       setShowApproveModal(false)
-      showToast('อนุมัติเรียบร้อยแล้ว และบันทึกสถานะอีเมลลงฐานข้อมูลแล้ว', 'success')
+      showToast(reviewer ? 'ตรวจสอบและส่งต่อผู้บริหารแล้ว' : 'อนุมัติเรียบร้อยแล้ว และบันทึกสถานะอีเมลลงฐานข้อมูลแล้ว', 'success')
       setPage('dashboard')
       void reloadPayroll().catch(() => undefined)
     } catch (error) {
@@ -3756,16 +3812,17 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
         title={dept.department}
         subtitle={`${periodLabel(period)} · ส่งโดย ${dept.submittedBy ?? '–'} · ${dept.submittedAt ? formatBuddhistDate(dept.submittedAt) : ''}`}
         breadcrumb={<Crumb items={[{ label: 'หน้าหลัก', onClick: () => setPage('dashboard') }, { label: dept.department }]} />}
-        actions={dept.status === 'pending' && canApprovePayroll ? (
+        actions={(reviewer && dept.status === 'review_pending') || (dept.status === 'pending' && canApprovePayroll) ? (
           <>
-            <button className="btn btn-danger" onClick={() => setShowRejectModal(true)}>✕ ไม่อนุมัติ</button>
-            <button className="btn btn-approve" onClick={() => setShowApproveModal(true)}>✓ อนุมัติ</button>
+            <button className="btn btn-danger" onClick={() => setShowRejectModal(true)}>↩ ส่งกลับแก้ไข</button>
+            <button className="btn btn-approve" onClick={() => setShowApproveModal(true)}>{reviewer ? '✓ ตรวจสอบและส่งต่อ' : '✓ อนุมัติ'}</button>
           </>
         ) : (dept.status === 'approved' || dept.status === 'closed') && canManagePayroll ? (
           <div className="flex items-center gap-2"><StatusBadge s={dept.status} /><button className="btn btn-secondary" onClick={() => { setRevisionType(''); setRevisionReason(''); setShowRevisionModal(true) }}>✏️ แก้ไขเพิ่มเติม</button></div>
         ) : <StatusBadge s={dept.status} />}
       />
 
+      <PayrollApprovalSteps status={dept.status} reviewedBy={dept.reviewedBy} reviewedAt={dept.reviewedAt} />
       {(dept.revisionNumber ?? 0) > 0 && (
         <div style={{ background: '#F6F3FF', border: '1px solid #D9CBFF', borderRadius: 'var(--radius-sm)', padding: '12px 16px', marginBottom: 16, fontSize: 13, color: '#4D3A78', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
           <div><strong>ฉบับแก้ไขเพิ่มเติม ครั้งที่ {dept.revisionNumber}</strong>
@@ -3806,8 +3863,8 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
           <thead>
             <tr>
               <th colSpan={4} className="th-group th-group-emp">ข้อมูลพนักงาน</th>
-              <th colSpan={3} className="th-group th-group-income">รายการรับ</th>
-              <th colSpan={7} className="th-group th-group-deduct">รายการหัก</th>
+              <th colSpan={3 + customIncomeColumns.length} className="th-group th-group-income">รายการรับ</th>
+              <th colSpan={7 + customDeductionColumns.length} className="th-group th-group-deduct">รายการหัก</th>
               <th colSpan={1} className="th-group th-group-net">ยอดรับสุทธิ</th>
             </tr>
             <tr>
@@ -3817,6 +3874,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
               <SortableTh label="เงินเดือน" sortKey="salary" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-emp" />
               <SortableTh label="เงินเพิ่ม/ค่าตอบแทน" sortKey="extra" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
               <SortableTh label="เงินประจำตำแหน่ง" sortKey="positionAllowance" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
+              {customIncomeColumns.map(item => <th key={item.code} className="th-income" style={{ textAlign: 'right' }}>{item.name}</th>)}
               <SortableTh label="รวมรายการรับ" sortKey="gross" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
               <SortableTh label="เพื่อชำระหนี้ธนาคารกรุงไทย" sortKey="debtKTB" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
               <SortableTh label="ภาษีหัก ณ ที่จ่าย" sortKey="tax" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
@@ -3824,6 +3882,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
               <SortableTh label="ฌาปนกิจ" sortKey="funeral" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
               <SortableTh label="ธนาคารกรุงไทย" sortKey="ktb" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
               <SortableTh label="ธนาคารออมสิน สาขาตาคลี" sortKey="gsb" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
+              {customDeductionColumns.map(item => <th key={item.code} className="th-deduct" style={{ textAlign: 'right' }}>{item.name}</th>)}
               <SortableTh label="รวมรายการหัก" sortKey="deduct" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-deduct" />
               <SortableTh label="ยอดรับสุทธิ" sortKey="net" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-net" />
             </tr>
@@ -3837,9 +3896,10 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
                   <td className="readonly" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>{idx + 1}</td>
                   <td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{e.title}{e.firstName} {e.lastName}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{e.position}</td>
-                  <td className="num readonly">{thb(e.baseSalary)}</td>
+                  <td className="num readonly">{thb(payrollBaseSalary(e, r))}</td>
                   <td className="num readonly">{thb(r.extra)}</td>
                   <td className="num readonly">{thb(r.posAllowance)}</td>
+                  {customIncomeColumns.map(item => <td key={item.code} className="num readonly">{thb(r.customIncome?.[item.code] ?? 0)}</td>)}
                   <td className="num total" style={{ background: '#F0FDF4', color: '#15803D' }}>{thb(g)}</td>
                   <td className="num readonly">{thb(r.debtKTB)}</td>
                   <td className="num readonly">{thb(r.tax)}</td>
@@ -3847,6 +3907,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
                   <td className="num readonly">{thb(r.funeral)}</td>
                   <td className="num readonly">{thb(r.ktb)}</td>
                   <td className="num readonly">{thb(r.gsb)}</td>
+                  {customDeductionColumns.map(item => <td key={item.code} className="num readonly">{thb(r.customDeduction?.[item.code] ?? 0)}</td>)}
                   <td className="num total" style={{ background: '#FFF8F6', color: '#B91C1C' }}>{thb(d)}</td>
                   <td className="num total" style={{ background: '#F5F3FF', color: 'var(--purple-600)', fontFamily: 'var(--font-display)' }}>{thb(n)}</td>
                 </tr>
@@ -3859,6 +3920,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
               <td className="num">{thb(t.totalBase)}</td>
               <td className="num">{thb(t.totalExtra)}</td>
               <td className="num">{thb(t.totalPos)}</td>
+              {customIncomeColumns.map(item => <td key={item.code} className="num">{thb(item.total)}</td>)}
               <td className="num" style={{ color: '#15803D' }}>{thb(t.totalGross)}</td>
               <td className="num">{thb(t.totalDebtKTB)}</td>
               <td className="num">{thb(t.totalTax)}</td>
@@ -3866,6 +3928,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
               <td className="num">{thb(t.totalFuneral)}</td>
               <td className="num">{thb(t.totalKTB)}</td>
               <td className="num">{thb(t.totalGSB)}</td>
+              {customDeductionColumns.map(item => <td key={item.code} className="num">{thb(item.total)}</td>)}
               <td className="num" style={{ color: '#B91C1C' }}>{thb(t.totalDeduct)}</td>
               <td className="num" style={{ color: 'var(--purple-600)' }}>{thb(t.totalNet)}</td>
             </tr>
@@ -3875,7 +3938,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
 
       {/* Approve modal */}
       {showApproveModal && (
-        <Modal title="ยืนยันการอนุมัติข้อมูลเงินเดือน" onClose={() => setShowApproveModal(false)}>
+        <Modal title={reviewer ? 'ยืนยันการส่งต่อผู้บริหาร' : 'ยืนยันการอนุมัติข้อมูลเงินเดือน'} onClose={() => setShowApproveModal(false)}>
           <div className="flex flex-col gap-4">
             <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 12, padding: 16 }}>
               {[['ฝ่าย', dept.department], ['รอบเงินเดือน', periodLabel(period)], ['จำนวนพนักงาน', `${t.count} คน`], ['ยอดรับสุทธิรวม', `${thb(t.totalNet)} บาท`]]
@@ -3886,11 +3949,11 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
                   </div>
                 ))}
             </div>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>ยืนยันการอนุมัติข้อมูลเงินเดือนของฝ่ายนี้หรือไม่? ระบบจะสร้าง PDF และส่งอีเมลให้พนักงานทุกคนทันที</div>
-            {dept.submittedById === currentUserId && <div style={{ background: '#FFF8E8', border: '1px solid #E9C96B', borderRadius: 10, padding: '11px 13px', color: '#815400', fontSize: 13, lineHeight: 1.6 }}><strong>คุณเป็นผู้จัดทำและผู้อนุมัติรายการนี้</strong><br />ระบบจะบันทึกข้อมูลดังกล่าวไว้ในประวัติการทำรายการ</div>}
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{reviewer ? 'ยืนยันว่าตรวจสอบข้อมูลแล้วและส่งต่อให้ผู้บริหารพิจารณา? ขั้นตอนนี้ยังไม่ใช่การอนุมัติ' : 'ยืนยันการอนุมัติข้อมูลเงินเดือนของฝ่ายนี้หรือไม่? หลังอนุมัติ ให้ไปกดส่งสลิปที่หน้า “สถานะการส่งอีเมล” (ระบบยังไม่ส่งอีเมลอัตโนมัติ)'}</div>
+            {!reviewer && dept.submittedById === currentUserId && <div style={{ background: '#FFF8E8', border: '1px solid #E9C96B', borderRadius: 10, padding: '11px 13px', color: '#815400', fontSize: 13, lineHeight: 1.6 }}><strong>คุณเป็นผู้จัดทำและผู้อนุมัติรายการนี้</strong><br />ระบบจะบันทึกข้อมูลดังกล่าวไว้ในประวัติการทำรายการ</div>}
             <div className="flex gap-3 justify-end">
               <button className="btn btn-secondary" disabled={processingDecision} onClick={() => setShowApproveModal(false)}>ยกเลิก</button>
-              <button className="btn btn-approve" aria-busy={processingDecision} disabled={processingDecision} onClick={handleApprove}><BusyLabel busy={processingDecision} label="กำลังอนุมัติ…">✓ ยืนยันอนุมัติ</BusyLabel></button>
+              <button className="btn btn-approve" aria-busy={processingDecision} disabled={processingDecision} onClick={handleApprove}><BusyLabel busy={processingDecision} label="กำลังดำเนินการ…">{reviewer ? 'ยืนยันส่งต่อ' : '✓ ยืนยันอนุมัติ'}</BusyLabel></button>
             </div>
           </div>
         </Modal>
@@ -3898,7 +3961,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
 
       {/* Reject modal */}
       {showRejectModal && (
-        <Modal title="ไม่อนุมัติข้อมูลเงินเดือน" onClose={() => setShowRejectModal(false)}>
+        <Modal title="ส่งกลับแก้ไขข้อมูลเงินเดือน" onClose={() => setShowRejectModal(false)}>
           <div className="flex flex-col gap-4">
             <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
               ฝ่าย: <strong style={{ color: '#1A1A1A' }}>{dept.department}</strong> · รอบ: <strong style={{ color: '#1A1A1A' }}>{periodLabel(period)}</strong>
@@ -3973,6 +4036,8 @@ function HistoricPayrollView({ period, dept, payItemTypes, versions, currentBatc
   const [showRestoreConfirm, setShowRestoreConfirm] = useState(false)
   const employees = useMemo(() => deptEmps(dept), [dept])
   const totals = useMemo(() => deptTotals(dept), [dept])
+  const customIncomeColumns = usedCustomPayItems(dept, payItemTypes, 'customIncome')
+  const customDeductionColumns = usedCustomPayItems(dept, payItemTypes, 'customDeduction')
   const entries = employees.map(employee => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return { employee: { ...employee, baseSalary: payrollBaseSalary(employee, row) }, row } })
   const selectedVersionLabel = (dept.revisionNumber ?? 0) === 0 ? 'ฉบับเดิม · รอบปกติ' : `ฉบับแก้ไข ครั้งที่ ${dept.revisionNumber}`
   const print = () => {
@@ -3983,7 +4048,7 @@ function HistoricPayrollView({ period, dept, payItemTypes, versions, currentBatc
     <PageHeader title={`${dept.department} · ${selectedVersionLabel}`} subtitle={`${periodLabel(period)} · ${dept.approvedAt ? `อนุมัติเมื่อ ${formatBuddhistDateTime(dept.approvedAt)}` : `สร้างเมื่อ ${formatBuddhistDateTime(dept.updatedAt)}`}`} breadcrumb={<Crumb items={[{ label: 'รอบเงินเดือน' }, { label: 'ประวัติฉบับเงินเดือน' }]} />} actions={<div className="flex items-center gap-2">{onRestore && <button className="btn btn-primary" aria-busy={restoring} disabled={restoring} onClick={() => setShowRestoreConfirm(true)}><BusyLabel busy={restoring} label="กำลังกู้คืน…">กู้คืนฉบับนี้</BusyLabel></button>}<StatusBadge s={dept.status} /></div>} />
     <div style={{ background: '#F6F3FF', border: '1px solid #D9CBFF', borderRadius: 'var(--radius-sm)', padding: '12px 16px', marginBottom: 16, fontSize: 13, color: '#4D3A78' }}><strong>{(dept.revisionNumber ?? 0) === 0 ? 'รอบปกติ (ฉบับเดิม)' : `ฉบับแก้ไขเพิ่มเติม ครั้งที่ ${dept.revisionNumber}`}</strong><br />ข้อมูลฉบับนี้เป็นประวัติ เปิดดู พิมพ์ และส่งออกได้เท่านั้น ไม่สามารถแก้ไขได้</div>
     <div className="card" style={{ padding: '12px 14px', marginBottom: 16 }}><div className="flex justify-between items-center gap-3 flex-wrap"><span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>👥 {employees.length} คน · ข้อมูล ณ เวลาของฉบับนี้</span><div className="flex gap-2"><button className="btn btn-secondary" onClick={print}>🖨️ พิมพ์ตาราง</button><button className="btn btn-secondary" onClick={() => exportPayrollWorkbookWithCustomItems({ period, department: dept.department, entries, payItemTypes })}>📥 ส่งออก Excel</button></div></div></div>
-    <div className="card" style={{ padding: 0, overflow: 'auto', maxHeight: 'calc(100vh - 310px)' }}><table className="tbl payroll-detail-table" style={{ minWidth: 1200 }}><thead><tr><th colSpan={5} className="th-group th-group-emp">ข้อมูลพนักงาน</th><th colSpan={3} className="th-group th-group-income">รายการรับ</th><th colSpan={7} className="th-group th-group-deduct">รายการหัก</th><th className="th-group th-group-net">ยอดรับสุทธิ</th></tr><tr><th className="th-emp">#</th><th className="th-emp">รหัส</th><th className="th-emp">ชื่อ–นามสกุล</th><th className="th-emp">ตำแหน่ง</th><th className="th-emp" style={{ textAlign: 'right' }}>ฐานเงินเดือน</th><th className="th-income" style={{ textAlign: 'right' }}>เงินเพิ่ม</th><th className="th-income" style={{ textAlign: 'right' }}>เงินประจำตำแหน่ง</th><th className="th-income" style={{ textAlign: 'right' }}>รวมรายการรับ</th><th className="th-deduct" style={{ textAlign: 'right' }}>ชำระหนี้ KTB</th><th className="th-deduct" style={{ textAlign: 'right' }}>ภาษีหัก ณ ที่จ่าย</th><th className="th-deduct" style={{ textAlign: 'right' }}>ประกันสังคม</th><th className="th-deduct" style={{ textAlign: 'right' }}>ฌาปนกิจ</th><th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารกรุงไทย</th><th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารออมสิน</th><th className="th-deduct" style={{ textAlign: 'right' }}>รวมรายการหัก</th><th className="th-net" style={{ textAlign: 'right' }}>ยอดรับสุทธิ</th></tr></thead><tbody>{employees.map((employee, index) => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return <tr key={employee.id}><td className="readonly" style={{ textAlign: 'center' }}>{index + 1}</td><td className="readonly">{employee.id}</td><td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{employee.title}{employee.firstName} {employee.lastName}</td><td className="readonly">{employee.position}</td><td className="num readonly">{thb(employee.baseSalary)}</td><td className="num readonly">{thb(row.extra)}</td><td className="num readonly">{thb(row.posAllowance)}</td><td className="num total" style={{ background: '#F0FDF4', color: '#15803D' }}>{thb(rowGross(employee, row))}</td><td className="num readonly">{thb(row.debtKTB)}</td><td className="num readonly">{thb(row.tax)}</td><td className="num readonly">{thb(row.social)}</td><td className="num readonly">{thb(row.funeral)}</td><td className="num readonly">{thb(row.ktb)}</td><td className="num readonly">{thb(row.gsb)}</td><td className="num total" style={{ background: '#FFF8F6', color: '#B91C1C' }}>{thb(rowDeduct(row))}</td><td className="num total" style={{ background: '#F5F3FF', color: 'var(--purple-600)' }}>{thb(rowNet(employee, row))}</td></tr> })}</tbody><tfoot><tr><td colSpan={4} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td><td className="num">{thb(totals.totalBase)}</td><td className="num">{thb(totals.totalExtra)}</td><td className="num">{thb(totals.totalPos)}</td><td className="num" style={{ color: '#15803D' }}>{thb(totals.totalGross)}</td><td className="num">{thb(totals.totalDebtKTB)}</td><td className="num">{thb(totals.totalTax)}</td><td className="num">{thb(totals.totalSocial)}</td><td className="num">{thb(totals.totalFuneral)}</td><td className="num">{thb(totals.totalKTB)}</td><td className="num">{thb(totals.totalGSB)}</td><td className="num" style={{ color: '#B91C1C' }}>{thb(totals.totalDeduct)}</td><td className="num" style={{ color: 'var(--purple-600)' }}>{thb(totals.totalNet)}</td></tr></tfoot></table></div>
+    <div className="card" style={{ padding: 0, overflow: 'auto', maxHeight: 'calc(100vh - 310px)' }}><table className="tbl payroll-detail-table" style={{ minWidth: 1200 }}><thead><tr><th colSpan={5} className="th-group th-group-emp">ข้อมูลพนักงาน</th><th colSpan={3 + customIncomeColumns.length} className="th-group th-group-income">รายการรับ</th><th colSpan={7 + customDeductionColumns.length} className="th-group th-group-deduct">รายการหัก</th><th className="th-group th-group-net">ยอดรับสุทธิ</th></tr><tr><th className="th-emp">#</th><th className="th-emp">รหัส</th><th className="th-emp">ชื่อ–นามสกุล</th><th className="th-emp">ตำแหน่ง</th><th className="th-emp" style={{ textAlign: 'right' }}>ฐานเงินเดือน</th><th className="th-income" style={{ textAlign: 'right' }}>เงินเพิ่ม</th><th className="th-income" style={{ textAlign: 'right' }}>เงินประจำตำแหน่ง</th>{customIncomeColumns.map(item => <th key={item.code} className="th-income" style={{ textAlign: 'right' }}>{item.name}</th>)}<th className="th-income" style={{ textAlign: 'right' }}>รวมรายการรับ</th><th className="th-deduct" style={{ textAlign: 'right' }}>ชำระหนี้ KTB</th><th className="th-deduct" style={{ textAlign: 'right' }}>ภาษีหัก ณ ที่จ่าย</th><th className="th-deduct" style={{ textAlign: 'right' }}>ประกันสังคม</th><th className="th-deduct" style={{ textAlign: 'right' }}>ฌาปนกิจ</th><th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารกรุงไทย</th><th className="th-deduct" style={{ textAlign: 'right' }}>ธนาคารออมสิน</th>{customDeductionColumns.map(item => <th key={item.code} className="th-deduct" style={{ textAlign: 'right' }}>{item.name}</th>)}<th className="th-deduct" style={{ textAlign: 'right' }}>รวมรายการหัก</th><th className="th-net" style={{ textAlign: 'right' }}>ยอดรับสุทธิ</th></tr></thead><tbody>{employees.map((employee, index) => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return <tr key={employee.id}><td className="readonly" style={{ textAlign: 'center' }}>{index + 1}</td><td className="readonly">{employee.id}</td><td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{employee.title}{employee.firstName} {employee.lastName}</td><td className="readonly">{employee.position}</td><td className="num readonly">{thb(payrollBaseSalary(employee, row))}</td><td className="num readonly">{thb(row.extra)}</td><td className="num readonly">{thb(row.posAllowance)}</td>{customIncomeColumns.map(item => <td key={item.code} className="num readonly">{thb(row.customIncome?.[item.code] ?? 0)}</td>)}<td className="num total" style={{ background: '#F0FDF4', color: '#15803D' }}>{thb(rowGross(employee, row))}</td><td className="num readonly">{thb(row.debtKTB)}</td><td className="num readonly">{thb(row.tax)}</td><td className="num readonly">{thb(row.social)}</td><td className="num readonly">{thb(row.funeral)}</td><td className="num readonly">{thb(row.ktb)}</td><td className="num readonly">{thb(row.gsb)}</td>{customDeductionColumns.map(item => <td key={item.code} className="num readonly">{thb(row.customDeduction?.[item.code] ?? 0)}</td>)}<td className="num total" style={{ background: '#FFF8F6', color: '#B91C1C' }}>{thb(rowDeduct(row))}</td><td className="num total" style={{ background: '#F5F3FF', color: 'var(--purple-600)' }}>{thb(rowNet(employee, row))}</td></tr> })}</tbody><tfoot><tr><td colSpan={4} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td><td className="num">{thb(totals.totalBase)}</td><td className="num">{thb(totals.totalExtra)}</td><td className="num">{thb(totals.totalPos)}</td>{customIncomeColumns.map(item => <td key={item.code} className="num">{thb(item.total)}</td>)}<td className="num" style={{ color: '#15803D' }}>{thb(totals.totalGross)}</td><td className="num">{thb(totals.totalDebtKTB)}</td><td className="num">{thb(totals.totalTax)}</td><td className="num">{thb(totals.totalSocial)}</td><td className="num">{thb(totals.totalFuneral)}</td><td className="num">{thb(totals.totalKTB)}</td><td className="num">{thb(totals.totalGSB)}</td>{customDeductionColumns.map(item => <td key={item.code} className="num">{thb(item.total)}</td>)}<td className="num" style={{ color: '#B91C1C' }}>{thb(totals.totalDeduct)}</td><td className="num" style={{ color: 'var(--purple-600)' }}>{thb(totals.totalNet)}</td></tr></tfoot></table></div>
     {showRestoreConfirm && onRestore && <Modal title="ยืนยันการกู้คืนฉบับนี้" onClose={() => !restoring && setShowRestoreConfirm(false)}><div className="flex flex-col gap-4"><div style={{ background: '#F6F3FF', border: '1px solid #D9CBFF', borderRadius: 12, padding: 15, color: '#4D3A78', fontSize: 13.5, lineHeight: 1.7 }}><strong>{(dept.revisionNumber ?? 0) === 0 ? 'รอบปกติ (ฉบับเดิม)' : `ฉบับแก้ไข ครั้งที่ ${dept.revisionNumber}`}</strong><br />ระบบจะคัดลอกข้อมูลฉบับนี้กลับมาเป็นฉบับร่างล่าสุด โดยไม่ลบฉบับปัจจุบันหรือประวัติเดิม</div><div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.65 }}>หลังจากกู้คืนแล้ว ต้องตรวจสอบข้อมูลและส่งให้ผู้บริหารอนุมัติใหม่อีกครั้ง</div><div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={restoring} onClick={() => setShowRestoreConfirm(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={restoring} disabled={restoring} onClick={() => void onRestore()}><BusyLabel busy={restoring} label="กำลังกู้คืน…">ยืนยันกู้คืนฉบับนี้</BusyLabel></button></div></div></Modal>}
     <aside aria-label="ประวัติฉบับเงินเดือน" style={{ position: 'fixed', right: 0, top: 56, bottom: 0, width: 310, padding: '22px 16px', overflowY: 'auto', background: '#F7F7FB', borderLeft: '1px solid #E3DFEB', zIndex: 18 }}>
       <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 17 }}>ประวัติฉบับเงินเดือน</div>
@@ -4028,7 +4093,7 @@ const exportEmployeesExcel = async (employees: DatabaseEmployee[], departmentByI
   })
   const raw = await workbook.xlsx.writeBuffer()
   const url = URL.createObjectURL(new Blob([raw], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
-  const anchor = document.createElement('a'); anchor.href = url; anchor.download = `รายงานข้อมูลพนักงาน_${new Date().toISOString().slice(0, 10)}.xlsx`; anchor.click(); URL.revokeObjectURL(url)
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = `รายงานข้อมูลพนักงาน_${localDateInput(new Date())}.xlsx`; anchor.click(); URL.revokeObjectURL(url)
 }
 
 const printHtmlInHiddenFrame = (html: string) => {
@@ -4071,7 +4136,8 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
   showToast: (message: string, type?: 'success' | 'error') => void
 }) {
   const [search, setSearch] = useState('')
-  const [filterDept, setFilterDept] = useState('all')
+  const [filterDept, setFilterDept] = useState(() => sessionStorage.getItem('payflow-employees-filter-dept') || 'all')
+  useEffect(() => { sessionStorage.setItem('payflow-employees-filter-dept', filterDept) }, [filterDept])
   const [detailEmployee, setDetailEmployee] = useState<DatabaseEmployee | null>(null)
   const [employeeToDeactivate, setEmployeeToDeactivate] = useState<DatabaseEmployee | null>(null)
   const [deactivating, setDeactivating] = useState(false)
@@ -4152,7 +4218,7 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
       <PageHeader
         title="พนักงาน"
         subtitle={`พนักงานที่ใช้งานอยู่ ${activeCount} คน จากทั้งหมด ${employees.length} คน`}
-        actions={<div className="flex gap-2 flex-wrap"><button className="btn btn-secondary" disabled={loading || Boolean(error)} onClick={() => { if (!printEmployeesReport(filtered, departmentById, positionById, statusLabel)) showToast('ไม่สามารถเปิดหน้าต่างพิมพ์ได้ กรุณาลองใหม่', 'error') }}>🖨️ พิมพ์</button><button className="btn btn-secondary" aria-busy={exporting} disabled={loading || Boolean(error) || exporting} onClick={() => void handleExportExcel()}><BusyLabel busy={exporting} label="กำลังส่งออก…">📥 ส่งออก Excel</BusyLabel></button><button className="btn btn-primary" onClick={() => { setEditEmpId(null); setPage('employee-form') }}>+ เพิ่มพนักงาน</button></div>}
+        actions={<div className="flex gap-2 flex-wrap"><button className="btn btn-secondary" disabled={loading || Boolean(error)} onClick={() => { if (!printEmployeesReport(filtered, departmentById, positionById, statusLabel)) showToast('ไม่สามารถเปิดหน้าต่างพิมพ์ได้ กรุณาลองใหม่', 'error') }}>🖨️ พิมพ์</button><button className="btn btn-secondary" aria-busy={exporting} disabled={loading || Boolean(error) || exporting} onClick={() => void handleExportExcel()}><BusyLabel busy={exporting} label="กำลังส่งออก…">📥 ส่งออก Excel</BusyLabel></button>{role !== 'reviewer' && <button className="btn btn-primary" onClick={() => { setEditEmpId(null); setPage('employee-form') }}>+ เพิ่มพนักงาน</button>}</div>}
       />
       <div className="card" style={{ padding: '14px 18px', marginBottom: 14 }}>
         <div className="flex items-center gap-3">
@@ -4197,8 +4263,8 @@ function EmployeesPage({ employees, departments, positions, loading, error, role
                 <td>
                   <div className="flex gap-2 flex-wrap">
                     <button className="btn btn-ghost btn-xs" onClick={() => setDetailEmployee(e)}>ดูรายละเอียด</button>
-                    <button className="btn btn-ghost btn-xs" onClick={() => { setEditEmpId(e.id); setPage('employee-form') }}>แก้ไข</button>
-                    <button className="btn btn-danger btn-xs" onClick={() => { setDeactivateError(''); setEmployeeToDeactivate(e) }}>ลบ</button>
+                    {role !== 'reviewer' && <button className="btn btn-ghost btn-xs" onClick={() => { setEditEmpId(e.id); setPage('employee-form') }}>แก้ไข</button>}
+                    {role !== 'reviewer' && <button className="btn btn-danger btn-xs" onClick={() => { setDeactivateError(''); setEmployeeToDeactivate(e) }}>ลบ</button>}
                   </div>
                 </td>
               </tr>
@@ -4384,14 +4450,18 @@ function EmployeeForm({ empId, employees, departments, positions, organizations,
     }
   }
 
+  const formSnapshot = JSON.stringify([nationalId, prefixChoice, customPrefix, firstName, lastName, email, phone, departmentId, organizationName, positionName, employeeType, employeeTypeOther, status, birthDate, startDate, endDate, bankName, bankAccountNo, baseSalary])
+  const initialFormSnapshot = useRef(formSnapshot)
+
   useEffect(() => {
     const handleSystemUpdate = (event: Event) => {
+      if (formSnapshot === initialFormSnapshot.current) return
       const detail = (event as CustomEvent<SystemUpdateEventDetail>).detail
       detail?.register(handleSave())
     }
     window.addEventListener(SYSTEM_UPDATE_EVENT, handleSystemUpdate)
     return () => window.removeEventListener(SYSTEM_UPDATE_EVENT, handleSystemUpdate)
-  }, [handleSave])
+  }, [formSnapshot, handleSave])
 
   return (
     <div className="anim" style={{ maxWidth: 720 }}>
@@ -4571,15 +4641,23 @@ function BuddhistDateInput({ value, onChange, required = false }: { value: strin
     return match ? { day: String(Number(match[3])), month: String(Number(match[2])), year: String(Number(match[1]) + 543) } : { day: '', month: '', year: '' }
   }
   const [parts, setParts] = useState(() => fromIso(value))
-  useEffect(() => { setParts(fromIso(value)) }, [value])
+  // Only a value set from outside replaces the parts; an incomplete date that
+  // this input reported as '' must not wipe the parts already chosen.
+  const reportedValue = useRef(value)
+  useEffect(() => {
+    if (value === reportedValue.current) return
+    reportedValue.current = value
+    setParts(fromIso(value))
+  }, [value])
+  const report = (next: string) => { reportedValue.current = next; onChange(next) }
   const update = (key: 'day' | 'month' | 'year', nextValue: string) => {
     const next = { ...parts, [key]: nextValue }
     setParts(next)
-    if (!next.day || !next.month || !next.year) { onChange(''); return }
+    if (!next.day || !next.month || !next.year) { report(''); return }
     const gregorianYear = Number(next.year) - 543
     const lastDay = new Date(gregorianYear, Number(next.month), 0).getDate()
     const day = Math.min(Number(next.day), lastDay)
-    onChange(`${gregorianYear}-${String(next.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`)
+    report(`${gregorianYear}-${String(next.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`)
   }
   const currentBuddhistYear = new Date().getFullYear() + 543
   const years = Array.from({ length: 101 }, (_, index) => currentBuddhistYear + 10 - index)
@@ -4598,12 +4676,13 @@ function BuddhistDateInput({ value, onChange, required = false }: { value: strin
 
 // ─── Payslip Status ───────────────────────────────────────────────────────────
 
-function PayslipStatus({ periods, onReload, onEmployeeEmailUpdated, showToast, onManageEmployees }: {
+function PayslipStatus({ periods, onReload, onEmployeeEmailUpdated, showToast, onManageEmployees, readonly = false }: {
   periods: PayrollPeriod[]
   onReload: () => Promise<void>
   onEmployeeEmailUpdated: (employeeId: number, email: string) => void
   showToast: (message: string, type?: 'success' | 'error' | 'info') => void
   onManageEmployees: () => void
+  readonly?: boolean
 }) {
   const [sendingId, setSendingId] = useState<number | null>(null)
   const [showBulkSendModal, setShowBulkSendModal] = useState(false)
@@ -4680,14 +4759,14 @@ function PayslipStatus({ periods, onReload, onEmployeeEmailUpdated, showToast, o
                 <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 19 }}>{periodLabel(p)}</div>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 3 }}>วันที่จ่าย {formatBuddhistDate(p.payDate)} · {depts.length} ฝ่ายที่อนุมัติแล้ว</div>
               </div>
-              <button className="btn btn-primary" disabled={bulkSendRows.length === 0 || bulkSending} onClick={() => {
+              {!readonly && <button className="btn btn-primary" disabled={bulkSendRows.length === 0 || bulkSending} onClick={() => {
                 setBulkTarget({ periodLabel: periodLabel(p), rows: bulkSendRows, missingEmailCount: missingEmailRows.length })
                 setShowBulkSendModal(true)
-              }}>📨 ส่งอีเมลทั้งหมด{bulkSendRows.length > 0 ? ` (${bulkSendRows.length})` : ''}</button>
+              }}>📨 ส่งอีเมลทั้งหมด{bulkSendRows.length > 0 ? ` (${bulkSendRows.length})` : ''}</button>}
             </div>
             {missingEmailRows.length > 0 && <div className="flex items-center justify-between gap-4 flex-wrap" style={{ margin: '16px 18px 0', padding: '12px 14px', borderRadius: 10, background: '#FFF8E8', border: '1px solid #F3D28B' }}>
               <div><strong style={{ color: '#9A5A00', fontSize: 13 }}>⚠️ พบ {missingEmailRows.length} รายที่ยังไม่มีอีเมล</strong><div style={{ fontSize: 12, color: '#7A5A24', marginTop: 2 }}>ระบบจะข้ามรายชื่อเหล่านี้ในการส่งของรอบนี้</div></div>
-              <button className="btn btn-secondary btn-sm" onClick={onManageEmployees}>จัดการข้อมูลพนักงาน</button>
+              {!readonly && <button className="btn btn-secondary btn-sm" onClick={onManageEmployees}>จัดการข้อมูลพนักงาน</button>}
             </div>}
             <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 14 }}>
             {depts.map(d => {
@@ -4774,7 +4853,7 @@ function PayslipStatus({ periods, onReload, onEmployeeEmailUpdated, showToast, o
                       <td>{e.title}{e.firstName} {e.lastName}</td>
                       <td style={{ fontSize: 12, color: e.email?.trim() ? 'var(--text-secondary)' : '#B45309', fontWeight: e.email?.trim() ? 400 : 600, minWidth: 250 }}>
                         {editingEmail ? <div className="flex items-center gap-1" style={{ minWidth: 228 }}><input className="inp" autoFocus type="email" value={emailDraft} onChange={event => setEmailDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void saveEmail(); if (event.key === 'Escape') { setEditingEmailCode(null); setEmailDraft('') } }} style={{ height: 32, minWidth: 0, padding: '6px 9px', fontSize: 12 }} /><button className="btn btn-primary btn-xs" aria-busy={savingEmailCode === e.id} disabled={savingEmailCode === e.id} onClick={() => void saveEmail()}><BusyLabel busy={savingEmailCode === e.id} label="กำลังบันทึก…">บันทึก</BusyLabel></button></div>
-                          : <div className="flex items-center gap-1"><span>{e.email?.trim() || '⚠️ ยังไม่มีอีเมล'}</span><button type="button" aria-label={`แก้ไขอีเมล ${e.firstName} ${e.lastName}`} title="แก้ไขอีเมล" onClick={() => { setEditingEmailCode(e.id); setEmailDraft(e.email ?? '') }} style={{ border: 0, background: 'transparent', color: '#161616', cursor: 'pointer', padding: 3, display: 'inline-grid', placeItems: 'center' }}><PencilIcon /></button></div>}
+                          : <div className="flex items-center gap-1"><span>{e.email?.trim() || '⚠️ ยังไม่มีอีเมล'}</span>{!readonly && <button type="button" aria-label={`แก้ไขอีเมล ${e.firstName} ${e.lastName}`} title="แก้ไขอีเมล" onClick={() => { setEditingEmailCode(e.id); setEmailDraft(e.email ?? '') }} style={{ border: 0, background: 'transparent', color: '#161616', cursor: 'pointer', padding: 3, display: 'inline-grid', placeItems: 'center' }}><PencilIcon /></button>}</div>}
                       </td>
                       <td><span className="badge badge-approved">✓ สร้างแล้ว</span></td>
                       <td><span className={`badge ${es === 'sent' ? 'badge-approved' : es === 'failed' ? 'badge-rejected' : 'badge-pending'}`}>{es === 'sent' ? '✓ ส่งสำเร็จ' : es === 'failed' ? '✕ ส่งไม่สำเร็จ' : '◔ รอส่ง'}</span></td>
@@ -4783,8 +4862,8 @@ function PayslipStatus({ periods, onReload, onEmployeeEmailUpdated, showToast, o
                         <div className="flex gap-1">
                           {payrollItemId && <button className="btn btn-ghost btn-xs" onClick={() => openPayslip()}>ดูสลิป</button>}
                           {payrollItemId && <button className="btn btn-ghost btn-xs" onClick={() => openPayslip(true)}>⬇ PDF</button>}
-                          {e.email?.trim() && payrollItemId && <button className="btn btn-secondary btn-xs" aria-busy={sendingId === payrollItemId} disabled={sendingId === payrollItemId} onClick={sendEmail}><BusyLabel busy={sendingId === payrollItemId} label="กำลังส่ง…">{es === 'sent' ? 'ส่งอีกครั้ง' : es === 'failed' ? 'ส่งซ้ำ' : 'ส่งอีเมล'}</BusyLabel></button>}
-                          {!e.email?.trim() && <button className="btn btn-secondary btn-xs" onClick={onManageEmployees}>เพิ่มอีเมล</button>}
+                          {!readonly && e.email?.trim() && payrollItemId && <button className="btn btn-secondary btn-xs" aria-busy={sendingId === payrollItemId} disabled={sendingId === payrollItemId} onClick={sendEmail}><BusyLabel busy={sendingId === payrollItemId} label="กำลังส่ง…">{es === 'sent' ? 'ส่งอีกครั้ง' : es === 'failed' ? 'ส่งซ้ำ' : 'ส่งอีเมล'}</BusyLabel></button>}
+                          {!readonly && !e.email?.trim() && <button className="btn btn-secondary btn-xs" onClick={onManageEmployees}>เพิ่มอีเมล</button>}
                         </div>
                       </td>
                     </tr>
@@ -5245,7 +5324,7 @@ function AdminAuditLogs({ showToast }: { showToast: (msg: string, type?: 'succes
 // ─── Admin Users ──────────────────────────────────────────────────────────────
 
 function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPermissionChanged }: { employees: DatabaseEmployee[]; showToast: (msg: string, type?: 'success' | 'error') => void; currentUserId: number | null; onCurrentApprovalPermissionChanged: (enabled: boolean) => void }) {
-  const roleLabel: Record<Role, string> = { hr: 'พนักงานฝ่ายธุรการ', director: 'ผู้บริหาร', admin: 'แอดมิน' }
+  const roleLabel: Record<Role, string> = { hr: 'พนักงานฝ่ายธุรการ', director: 'ผู้บริหาร', admin: 'แอดมิน', reviewer: 'ผู้ตรวจสอบ' }
   const [users, setUsers] = useState<SystemUser[]>([])
   const [showCreate, setShowCreate] = useState(false)
   const [username, setUsername] = useState('')
@@ -5271,6 +5350,7 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
   const [refreshing, setRefreshing] = useState(false)
   const [changingAccountStatusId, setChangingAccountStatusId] = useState<number | null>(null)
   const [changingApprovalPermissionId, setChangingApprovalPermissionId] = useState<number | null>(null)
+  const [assigningReviewerId, setAssigningReviewerId] = useState<number | null>(null)
   const load = useCallback(async () => { try { setUsers(await getUsers()) } catch (error) { showToast(error instanceof Error ? error.message : 'โหลดบัญชีไม่สำเร็จ', 'error') } }, [showToast])
   const loadRequests = useCallback(async () => { try { setAccessRequests(await getAccessRequests()) } catch (error) { showToast(error instanceof Error ? error.message : 'โหลดคำขอไม่สำเร็จ', 'error') } }, [showToast])
   useEffect(() => { void load(); void loadRequests() }, [load, loadRequests])
@@ -5338,6 +5418,16 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
       setChangingApprovalPermissionId(null)
     }
   }
+  const promoteReviewer = async (target: SystemUser) => {
+    if (assigningReviewerId !== null || !window.confirm(`กำหนด ${target.full_name} เป็นผู้ตรวจสอบเงินเดือนทุกฝ่ายใช่หรือไม่?`)) return
+    setAssigningReviewerId(target.id)
+    try {
+      await assignReviewer(target.id)
+      await load()
+      showToast('กำหนดผู้ตรวจสอบแล้ว บัญชีนี้ต้องเข้าสู่ระบบใหม่', 'success')
+    } catch (error) { showToast(error instanceof Error ? error.message : 'กำหนดผู้ตรวจสอบไม่สำเร็จ', 'error') }
+    finally { setAssigningReviewerId(null) }
+  }
   const linkedEmployeeIds = new Set(users.map(user => user.employee_id).filter((id): id is number => id !== null))
   return (
     <div className="anim">
@@ -5357,6 +5447,7 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
                 <td>
                   <div className="flex gap-1">
                     <button className="btn btn-ghost btn-xs" onClick={() => void reset(u)}>รีเซ็ตรหัสผ่าน</button>
+                    {u.role !== 'reviewer' && u.id !== currentUserId && !users.some(account => account.role === 'reviewer' && account.is_active) && <button className="btn btn-secondary btn-xs" disabled={assigningReviewerId !== null} onClick={() => void promoteReviewer(u)}>กำหนดเป็นผู้ตรวจสอบ</button>}
                   </div>
                 </td>
                 <td><div className="flex gap-1"><button className="btn btn-secondary btn-xs" aria-busy={changingAccountStatusId === u.id} disabled={changingAccountStatusId !== null} onClick={() => void changeAccountStatus(u)}><BusyLabel busy={changingAccountStatusId === u.id} label="กำลังบันทึก…">{u.is_active ? 'ปิดการใช้งาน' : 'เปิดการใช้งาน'}</BusyLabel></button><button className="btn btn-danger btn-xs" disabled={changingAccountStatusId !== null} onClick={() => setDeleteTarget(u)}>ลบบัญชี</button></div></td>
@@ -5373,7 +5464,7 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
         <FormField label="พนักงาน" required><select className="inp" value={employeeId} onChange={e => setEmployeeId(e.target.value)}><option value="">เลือกพนักงาน</option>{employees.filter(e => !linkedEmployeeIds.has(e.id)).map(e => <option key={e.id} value={e.id}>{e.prefix}{e.first_name} {e.last_name}</option>)}</select></FormField>
         <FormField label="ชื่อผู้ใช้" required><input className="inp" value={username} onChange={e => setUsername(e.target.value)} /></FormField>
         <FormField label="รหัสผ่านชั่วคราว (อย่างน้อย 8 ตัวอักษร)" required><input className="inp" type="password" value={temporaryPassword} onChange={e => setTemporaryPassword(e.target.value)} /></FormField>
-        <FormField label="สิทธิ์" required><select className="inp" value={newRole} onChange={e => { const role = e.target.value as Role; setNewRole(role); if (role !== 'admin') setNewCanApprovePayroll(false) }}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option></select></FormField>
+        <FormField label="สิทธิ์" required><select className="inp" value={newRole} onChange={e => { const role = e.target.value as Role; setNewRole(role); if (role !== 'admin') setNewCanApprovePayroll(false) }}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option><option value="reviewer">ผู้ตรวจสอบ (ทุกฝ่าย)</option></select></FormField>
         {newRole === 'admin' && <label className="flex items-center gap-2" style={{ fontSize: 13, cursor: 'pointer' }}><input type="checkbox" checked={newCanApprovePayroll} onChange={event => setNewCanApprovePayroll(event.target.checked)} /><span><strong>อนุญาตให้อนุมัติรอบเงินเดือน</strong><br /><span style={{ color: 'var(--text-muted)' }}>บัญชีนี้สามารถอนุมัติรายการที่ตนเองส่งได้</span></span></label>}
         <div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={creatingUser} onClick={() => setShowCreate(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={creatingUser} disabled={!employeeId || username.trim().length < 3 || temporaryPassword.length < 8 || creatingUser} onClick={() => void create()}><BusyLabel busy={creatingUser} label="กำลังบันทึก…">บันทึกบัญชี</BusyLabel></button></div>
       </div></Modal>}
@@ -5612,7 +5703,7 @@ function InvitePage({ token }: { token: string }) {
   }
   const field = (key: string, label: string, type = 'text', required = false, extra?: React.InputHTMLAttributes<HTMLInputElement>) => <FormField label={required ? label : `${label} (ไม่บังคับ)`} required={required}><input {...extra} required={required} aria-invalid={invalidFields.has(key)} className="inp" type={type} value={form[key]} onChange={e => set(key, e.target.value)} onBlur={() => checkInviteInput(key, form[key])} /><FieldError field={key} invalid={invalidFields.has(key)} /></FormField>
   const passwordField = (key: 'password' | 'confirm_password', label: string, visible: boolean, setVisible: (visible: boolean) => void) => <FormField label={label} required><div style={{ position: 'relative' }}><input required minLength={8} aria-invalid={invalidFields.has(key)} className="inp" type={visible ? 'text' : 'password'} value={form[key]} onChange={e => set(key, e.target.value)} style={{ paddingRight: 44 }} /><button type="button" onClick={() => setVisible(!visible)} aria-label={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'} title={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'} style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', border: 0, background: 'transparent', cursor: 'pointer', color: '#6B6480', display: 'grid', placeItems: 'center', padding: 5 }}><EyeIcon off={visible} /></button></div></FormField>
-  const roleLabel = (role?: string) => role === 'hr' ? 'พนักงานฝ่ายธุรการ' : role === 'director' ? 'ผู้บริหาร' : 'แอดมิน'
+  const roleLabel = (role?: string) => role === 'hr' ? 'พนักงานฝ่ายธุรการ' : role === 'director' ? 'ผู้บริหาร' : role === 'reviewer' ? 'ผู้ตรวจสอบ' : 'แอดมิน'
   return <div className="invite-page" style={{ minHeight: '100vh', background: '#F7F6FC', padding: '48px 20px', color: '#202124' }}><div className="invite-card" style={{ maxWidth: 860, margin: 'auto', background: 'white', borderRadius: 20, padding: 32, boxShadow: '0 12px 36px rgba(78,57,138,.10)' }}>
     <div className="invite-header" style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 22 }}><img src={takhliLogo} style={{ width: 46, height: 46, borderRadius: '50%' }} /><div><strong style={{ fontSize: 22 }}>PayFlow</strong><div style={{ color: '#746D84', fontSize: 13 }}>ลงทะเบียนขอเข้าใช้งานระบบ</div></div></div>
     {error && <div className="form-error-banner" role="alert">{error}</div>}
@@ -5646,6 +5737,8 @@ export default function App() {
   const [payrollError, setPayrollError] = useState('')
   const [payrollReferenceReady, setPayrollReferenceReady] = useState(false)
   const [loggedIn, setLoggedIn] = useState(false)
+  const [authChecking, setAuthChecking] = useState(() => Boolean(getAccessToken()))
+  const [mustChangePassword, setMustChangePassword] = useState(false)
   const [loginNotice, setLoginNotice] = useState('')
   const [role, setRole] = useState<Role>('hr')
   const [userName, setUserName] = useState('')
@@ -5661,14 +5754,68 @@ export default function App() {
   const [authSessions, setAuthSessions] = useState<AuthSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [showPasswordReset, setShowPasswordReset] = useState(false)
+  const [showUsernameChange, setShowUsernameChange] = useState(false)
+  const [newUsername, setNewUsername] = useState('')
+  const [usernameSaving, setUsernameSaving] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [passwordSaving, setPasswordSaving] = useState(false)
-  const [page, setPage] = useState<Page>('dashboard')
+  const [page, setPageState] = useState<Page>('dashboard')
+  const pageRef = useRef<Page>('dashboard')
+  const setPage = useCallback((next: Page) => {
+    if (next === pageRef.current) return
+    pageRef.current = next
+    window.history.pushState({ payflowPage: next }, '', window.location.pathname)
+    setPageState(next)
+  }, [])
+  useEffect(() => {
+    const onBack = (event: PopStateEvent) => {
+      const next = (event.state?.payflowPage || 'dashboard') as Page
+      pageRef.current = next
+      setPageState(next)
+    }
+    window.addEventListener('popstate', onBack)
+    return () => window.removeEventListener('popstate', onBack)
+  }, [])
+  useEffect(() => {
+    if (!getAccessToken()) { setAuthChecking(false); return }
+    let cancelled = false
+    let retryTimer: number | undefined
+    const restore = async () => {
+      try {
+        const user = await getCurrentUser()
+        if (cancelled) return
+        if (!['hr', 'admin', 'director', 'reviewer'].includes(user.role)) throw new Error('SESSION_EXPIRED')
+        setCurrentUserId(user.id)
+        setUserName(user.full_name || user.username)
+        setAccountUsername(user.username)
+        setRole(user.role as Role)
+        setUserDepartment(user.department_name)
+        setCanApprovePayroll(user.role === 'director' || (user.role === 'admin' && user.can_approve_payroll))
+        setMustChangePassword(Boolean(user.must_change_password))
+        setLoggedIn(true)
+        const restored = (window.history.state?.payflowPage || 'dashboard') as Page
+        pageRef.current = restored
+        setPageState(restored)
+        setAuthChecking(false)
+      } catch (error) {
+        if (cancelled) return
+        if (error instanceof Error && error.message === 'SESSION_EXPIRED') {
+          clearAccessToken()
+          setLoginNotice('เซสชันหมดอายุแล้ว กรุณาเข้าสู่ระบบอีกครั้ง')
+          setAuthChecking(false)
+        } else retryTimer = window.setTimeout(() => void restore(), 3000)
+      }
+    }
+    void restore()
+    return () => { cancelled = true; window.clearTimeout(retryTimer) }
+  }, [])
   const [periods, setPeriods] = useState<PayrollPeriod[]>([])
   const [activePeriodId, setActivePeriodId] = useState<string>('')
   const [activeDeptId, setActiveDeptId] = useState<string>('')
+  const periodsRef = useRef(periods)
+  periodsRef.current = periods
   const [editEmpId, setEditEmpId] = useState<number | null>(null)
   const [toast, setToast] = useState<{ msg: string; type?: 'success' | 'error' | 'info'; key: number } | null>(null)
   const toastKey = useRef(0)
@@ -5734,9 +5881,8 @@ export default function App() {
   }, [updateEmailLocally])
 
   const applyEmployeeDeactivated = useCallback((employeeId: number) => {
-    setDatabaseEmployees(current => current.map(employee =>
-      employee.id === employeeId ? { ...employee, status: 'TERMINATED' } : employee
-    ))
+    // The server leaves terminated employees out of the directory, so do the same.
+    setDatabaseEmployees(current => current.filter(employee => employee.id !== employeeId))
   }, [])
 
   const loadEmployeeData = useCallback(async () => {
@@ -5765,7 +5911,16 @@ export default function App() {
           setPeriods(mappedPeriods)
           setPayrollError('')
           setActivePeriodId(current => current && mappedPeriods.some(period => period.id === current) ? current : mappedPeriods[0]?.id ?? '')
-          setActiveDeptId(current => current && mappedPeriods.some(period => period.depts.some(department => department.id === current)) ? current : mappedPeriods[0]?.depts[0]?.id ?? '')
+          const previousPeriods = periodsRef.current
+          setActiveDeptId(current => {
+            if (current && mappedPeriods.some(period => period.depts.some(department => department.id === current))) return current
+            // A revision or restore gives the batch a new id: stay on the same
+            // department of the same period instead of jumping to the first one.
+            const previousPeriod = previousPeriods.find(period => period.depts.some(department => department.id === current))
+            const previousName = previousPeriod?.depts.find(department => department.id === current)?.department
+            const replacement = mappedPeriods.find(period => period.id === previousPeriod?.id)?.depts.find(department => department.department === previousName)
+            return replacement?.id ?? mappedPeriods[0]?.depts[0]?.id ?? ''
+          })
         }
       } catch (loadError) {
         setPayrollReferenceReady(false)
@@ -5776,7 +5931,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!loggedIn) {
+    if (!loggedIn || mustChangePassword) {
       payrollSyncVersionRef.current = null
       return
     }
@@ -5798,7 +5953,7 @@ export default function App() {
     }
     void loadInitialData()
     return () => { cancelled = true }
-  }, [loggedIn, loadEmployeeData])
+  }, [loggedIn, mustChangePassword, loadEmployeeData])
 
   const checkPayrollSync = useCallback(async () => {
     if (!loggedIn || payrollSyncCheckingRef.current) return
@@ -5932,11 +6087,11 @@ export default function App() {
     }
   }, [loggedIn, checkSystemUpdateAnnouncements])
 
-  const handleLogin = (id: number, username: string, name: string, r: Role, department: string | null, canApprove: boolean) => {
-    setLoginNotice(''); setCurrentUserId(id); setUserName(name); setAccountUsername(username); setRole(r); setUserDepartment(department); setCanApprovePayroll(canApprove); setLoggedIn(true); setPage('dashboard')
+  const handleLogin = (user: AuthUser) => {
+    setLoginNotice(''); setCurrentUserId(user.id); setUserName(user.full_name || user.username); setAccountUsername(user.username); setRole(user.role as Role); setUserDepartment(user.department_name); setCanApprovePayroll(user.role === 'director' || (user.role === 'admin' && user.can_approve_payroll)); setMustChangePassword(Boolean(user.must_change_password)); setLoggedIn(true); pageRef.current = 'dashboard'; window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname); setPageState('dashboard')
   }
 
-  const handleLogout = () => { void logoutCurrentSession(); clearAccessToken(); setProfileMenuOpen(false); setCurrentUserId(null); setCanApprovePayroll(false); setLoggedIn(false); setPage('login' as Page) }
+  const handleLogout = () => { void logoutCurrentSession(); clearAccessToken(); setProfileMenuOpen(false); setCurrentUserId(null); setCanApprovePayroll(false); setLoggedIn(false); pageRef.current = 'dashboard'; window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname); setPageState('dashboard') }
 
   const openSessions = async () => {
     setProfileMenuOpen(false); setShowSessions(true); setSessionsLoading(true)
@@ -5989,14 +6144,32 @@ export default function App() {
       window.removeEventListener('focus', verifySession)
     }
   }, [loggedIn])
-  const roleLabel: Record<Role, string> = { hr: 'พนักงานฝ่ายธุรการ', director: 'ผู้บริหาร', admin: 'แอดมิน' }
+  const roleLabel: Record<Role, string> = { hr: 'พนักงานฝ่ายธุรการ', director: 'ผู้บริหาร', admin: 'แอดมิน', reviewer: 'ผู้ตรวจสอบ' }
   const saveMyPassword = async () => {
     if (newPassword.length < 8) { showToast('รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร', 'error'); return }
     if (newPassword !== confirmNewPassword) { showToast('รหัสผ่านใหม่และยืนยันรหัสผ่านไม่ตรงกัน', 'error'); return }
-    try { setPasswordSaving(true); await changeMyPassword(currentPassword, newPassword); setShowPasswordReset(false); setCurrentPassword(''); setNewPassword(''); setConfirmNewPassword(''); showToast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว', 'success') } catch (error) { showToast(error instanceof Error ? error.message : 'เปลี่ยนรหัสผ่านไม่สำเร็จ', 'error') } finally { setPasswordSaving(false) }
+    try { setPasswordSaving(true); await changeMyPassword(currentPassword, newPassword); setMustChangePassword(false); setShowPasswordReset(false); setCurrentPassword(''); setNewPassword(''); setConfirmNewPassword(''); showToast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว', 'success') } catch (error) { showToast(error instanceof Error ? error.message : 'เปลี่ยนรหัสผ่านไม่สำเร็จ', 'error') } finally { setPasswordSaving(false) }
+  }
+  const saveMyUsername = async () => {
+    if (!/^[A-Za-z0-9._-]{3,100}$/.test(newUsername)) { showToast('ชื่อผู้ใช้ต้องเป็นอักษรอังกฤษ ตัวเลข จุด หรือขีด และไม่เว้นวรรค', 'error'); return }
+    setUsernameSaving(true)
+    try {
+      await changeMyUsername(newUsername)
+      clearAccessToken()
+      setShowUsernameChange(false)
+      setLoggedIn(false)
+      setLoginNotice(`เปลี่ยนชื่อผู้ใช้แล้ว กรุณาเข้าสู่ระบบด้วย ${newUsername}`)
+      pageRef.current = 'dashboard'
+      window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname)
+      setPageState('dashboard')
+    } catch (error) { showToast(error instanceof Error ? error.message : 'เปลี่ยนชื่อผู้ใช้ไม่สำเร็จ', 'error') }
+    finally { setUsernameSaving(false) }
   }
 
+  if (authChecking) return <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }} role="status"><span className="btn-spinner" /> กำลังตรวจสอบการเข้าสู่ระบบ…</div>
   if (!loggedIn) return <LoginPage onLogin={handleLogin} notice={loginNotice} />
+
+  if (mustChangePassword) return <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24, background: '#F6F3FF' }}><div className="card" style={{ width: 'min(430px, 100%)', padding: 28 }}><h1 style={{ fontSize: 20, margin: '0 0 8px' }}>ตั้งรหัสผ่านใหม่</h1><p style={{ color: 'var(--text-secondary)', fontSize: 13 }}>กรุณาเปลี่ยนรหัสผ่านชั่วคราวก่อนเข้าใช้งาน</p><div className="flex flex-col gap-3"><FormField label="รหัสผ่านชั่วคราว" required><input className="inp" type="password" autoComplete="current-password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} /></FormField><FormField label="รหัสผ่านใหม่" required><input className="inp" type="password" autoComplete="new-password" value={newPassword} onChange={event => setNewPassword(event.target.value)} /></FormField><FormField label="ยืนยันรหัสผ่านใหม่" required><input className="inp" type="password" autoComplete="new-password" value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} /></FormField><button className="btn btn-primary" disabled={passwordSaving || !currentPassword || !newPassword || !confirmNewPassword} onClick={() => void saveMyPassword()}><BusyLabel busy={passwordSaving} label="กำลังบันทึก…">เปลี่ยนรหัสผ่าน</BusyLabel></button><button className="btn btn-ghost" onClick={handleLogout}>ออกจากระบบ</button></div></div></div>
 
   if (maintenance) return (
     <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', padding: 24, background: 'linear-gradient(145deg, #F6F3FF 0%, #FFFFFF 55%, #F3EEFF 100%)', color: '#24202E' }}>
@@ -6019,7 +6192,7 @@ export default function App() {
 
   const pageTitle: Partial<Record<Page, string>> = {
     dashboard: 'หน้าหลัก', periods: 'รอบเงินเดือน', employees: 'พนักงาน',
-    'payslip-status': 'สถานะการส่งอีเมล', 'director-approvals': 'อนุมัติเงินเดือน',
+    'payslip-status': 'สถานะการส่งอีเมล', 'director-approvals': 'อนุมัติเงินเดือน', 'reviewer-approvals': 'ตรวจเงินเดือน',
     'annual-tax': 'รายงาน',
     'admin-users': 'จัดการผู้ใช้งาน', 'period-detail': 'รายละเอียดรอบเงินเดือน',
     'admin-logs': 'บันทึกการใช้งานระบบ',
@@ -6029,7 +6202,7 @@ export default function App() {
   const backTarget: Partial<Record<Page, Page>> = {
     'period-detail': 'periods',
     'dept-table': role === 'hr' ? 'periods' : 'period-detail',
-    'director-detail': 'director-approvals',
+    'director-detail': role === 'reviewer' ? 'reviewer-approvals' : 'director-approvals',
     'employee-form': 'employees',
   }
   const canGoBack = Boolean(backTarget[page])
@@ -6059,11 +6232,12 @@ export default function App() {
           <div className="flex items-center gap-3" style={{ position: 'relative' }}>
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>รอบปัจจุบัน: <strong style={{ color: '#1A1A1A' }}>{visiblePeriods[0] ? periodLabel(visiblePeriods[0]) : 'ยังไม่มีรอบเงินเดือน'}</strong></div>
             <button type="button" aria-label="เมนูผู้ใช้งาน" title="เมนูผู้ใช้งาน" onClick={() => setProfileMenuOpen(open => !open)} style={{ width: 34, height: 34, borderRadius: '50%', border: '1px solid #DCD7EC', background: '#FFFFFF', color: '#6C52D9', display: 'grid', placeItems: 'center', cursor: 'pointer', boxShadow: '0 1px 3px rgba(0,0,0,.05)' }}><PersonIcon /></button>
-            {profileMenuOpen && <div style={{ position: 'absolute', top: 43, right: 0, width: 218, background: '#FFFFFF', border: '1px solid rgba(89,68,140,.14)', borderRadius: 12, boxShadow: '0 12px 28px rgba(39,28,66,.16)', padding: 6, zIndex: 30 }}><div style={{ padding: '9px 11px 10px', borderBottom: '1px solid rgba(0,0,0,.06)', marginBottom: 4 }}><div style={{ fontWeight: 700, fontSize: 13 }}>{userName}</div><div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>{roleLabel[role]}</div></div><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setShowMyInfo(true) }}>ข้อมูลของฉัน</button><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => void openSessions()}>อุปกรณ์ที่เข้าสู่ระบบ</button><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setShowPasswordReset(true) }}>รีเซ็ตรหัสผ่าน</button>{role === 'admin' && <button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setPage('dashboard'); setAnnouncementOpenSignal(value => value + 1) }}>ประกาศ</button>}<button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', color: '#C2413A', fontSize: 13 }} onClick={handleLogout}>ออกจากระบบ</button></div>}
+            {profileMenuOpen && <div style={{ position: 'absolute', top: 43, right: 0, width: 218, background: '#FFFFFF', border: '1px solid rgba(89,68,140,.14)', borderRadius: 12, boxShadow: '0 12px 28px rgba(39,28,66,.16)', padding: 6, zIndex: 30 }}><div style={{ padding: '9px 11px 10px', borderBottom: '1px solid rgba(0,0,0,.06)', marginBottom: 4 }}><div style={{ fontWeight: 700, fontSize: 13 }}>{userName}</div><div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>{roleLabel[role]}</div></div><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setShowMyInfo(true) }}>ข้อมูลของฉัน</button><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => void openSessions()}>อุปกรณ์ที่เข้าสู่ระบบ</button><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setNewUsername(accountUsername); setShowUsernameChange(true) }}>เปลี่ยนชื่อผู้ใช้</button><button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setShowPasswordReset(true) }}>รีเซ็ตรหัสผ่าน</button>{role === 'admin' && <button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', fontSize: 13 }} onClick={() => { setProfileMenuOpen(false); setPage('dashboard'); setAnnouncementOpenSignal(value => value + 1) }}>ประกาศ</button>}<button className="btn btn-ghost" style={{ width: '100%', justifyContent: 'flex-start', color: '#C2413A', fontSize: 13 }} onClick={handleLogout}>ออกจากระบบ</button></div>}
           </div>
         </header>
 
         {showMyInfo && <Modal title="ข้อมูลของฉัน" onClose={() => setShowMyInfo(false)}><div className="flex flex-col gap-3"><div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: '10px 16px', fontSize: 14 }}><span style={{ color: 'var(--text-secondary)' }}>ชื่อ</span><strong>{userName}</strong><span style={{ color: 'var(--text-secondary)' }}>ชื่อผู้ใช้</span><strong style={{ fontFamily: 'monospace' }}>{accountUsername}</strong><span style={{ color: 'var(--text-secondary)' }}>สิทธิ์</span><strong>{roleLabel[role]}</strong>{userDepartment && <><span style={{ color: 'var(--text-secondary)' }}>ฝ่าย</span><strong>{userDepartment}</strong></>}</div><div className="flex justify-end"><button className="btn btn-secondary" onClick={() => setShowMyInfo(false)}>ปิด</button></div></div></Modal>}
+        {showUsernameChange && <Modal title="เปลี่ยนชื่อผู้ใช้" onClose={() => !usernameSaving && setShowUsernameChange(false)}><div className="flex flex-col gap-3"><FormField label="ชื่อผู้ใช้ใหม่" required><input className="inp" value={newUsername} autoComplete="username" onChange={event => setNewUsername(event.target.value)} /></FormField><div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>ใช้ตัวอักษรอังกฤษ ตัวเลข จุด หรือขีด โดยไม่เว้นวรรค หลังบันทึกต้องเข้าสู่ระบบใหม่</div><div className="flex justify-end gap-2"><button className="btn btn-secondary" disabled={usernameSaving} onClick={() => setShowUsernameChange(false)}>ยกเลิก</button><button className="btn btn-primary" disabled={usernameSaving || newUsername === accountUsername} onClick={() => void saveMyUsername()}><BusyLabel busy={usernameSaving} label="กำลังบันทึก…">บันทึก</BusyLabel></button></div></div></Modal>}
         {showSessions && <Modal title="อุปกรณ์ที่เข้าสู่ระบบ" onClose={() => setShowSessions(false)}><div className="flex flex-col gap-3"><div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>บัญชีหนึ่งใช้งานพร้อมกันได้สูงสุด 2 อุปกรณ์</div>{sessionsLoading ? <div style={{ padding: 20, textAlign: 'center' }}><span className="btn-spinner" /> กำลังโหลด…</div> : authSessions.map(session => <div key={session.session_id} className="card" style={{ padding: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}><div><strong>{session.device_label}{session.is_current ? ' · เครื่องนี้' : ''}</strong><div style={{ marginTop: 4, color: 'var(--text-secondary)', fontSize: 12 }}>เข้าสู่ระบบ {new Date(session.created_at).toLocaleString('th-TH')} · IP {session.ip_address || 'ไม่ทราบ'}</div></div><button className="btn btn-danger btn-xs" onClick={() => void removeSession(session)}>ออกจากระบบ</button></div>)}</div></Modal>}
         {showPasswordReset && <Modal title="รีเซ็ตรหัสผ่าน" onClose={() => setShowPasswordReset(false)}><div className="flex flex-col gap-4"><FormField label="รหัสผ่านปัจจุบัน" required><input className="inp" type="password" value={currentPassword} onChange={event => setCurrentPassword(event.target.value)} /></FormField><FormField label="รหัสผ่านใหม่" required><input className="inp" type="password" minLength={8} value={newPassword} onChange={event => setNewPassword(event.target.value)} /></FormField><FormField label="ยืนยันรหัสผ่านใหม่" required><input className="inp" type="password" minLength={8} value={confirmNewPassword} onChange={event => setConfirmNewPassword(event.target.value)} /></FormField><div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={passwordSaving} onClick={() => setShowPasswordReset(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={passwordSaving} disabled={passwordSaving || !currentPassword || !newPassword || !confirmNewPassword} onClick={() => void saveMyPassword()}><BusyLabel busy={passwordSaving} label="กำลังบันทึก…">บันทึกรหัสผ่านใหม่</BusyLabel></button></div></div></Modal>}
 
@@ -6087,8 +6261,11 @@ export default function App() {
           {page === 'director-approvals' && (
             <DirectorApprovals periods={visiblePeriods} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} />
           )}
+          {page === 'reviewer-approvals' && role === 'reviewer' && (
+            <DirectorApprovals reviewer periods={visiblePeriods} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} />
+          )}
           {page === 'director-detail' && activePeriod && activeDept && (
-            <DirectorDetail period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast} reloadPayroll={loadEmployeeData} payItemTypes={payItemTypes} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} canManagePayroll={role === 'admin' || role === 'hr'} />
+            <DirectorDetail period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast} reloadPayroll={loadEmployeeData} payItemTypes={payItemTypes} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} canManagePayroll={role === 'admin' || role === 'hr'} reviewer={role === 'reviewer'} />
           )}
           {page === 'employees' && (
             <EmployeesPage
@@ -6108,7 +6285,7 @@ export default function App() {
             <EmployeeForm empId={editEmpId} employees={databaseEmployees} departments={departments} positions={positions} organizations={organizations}
               setPage={setPage} showToast={showToast} onSaved={async (employee, position) => { applyEmployeeSaved(employee, position); await loadEmployeeData() }} onOrganizationCreated={organization => setOrganizations(current => current.some(item => item.id === organization.id) ? current : [...current, organization])} />
           )}
-          {page === 'payslip-status' && <PayslipStatus periods={visiblePeriods} onReload={loadEmployeeData} onEmployeeEmailUpdated={updateEmailLocally} showToast={showToast}
+          {page === 'payslip-status' && <PayslipStatus periods={visiblePeriods} onReload={loadEmployeeData} onEmployeeEmailUpdated={updateEmailLocally} showToast={showToast} readonly={role === 'reviewer'}
             onManageEmployees={() => setPage('employees')} />}
           {page === 'annual-tax' && <CombinedReportsPage role={role} periods={visiblePeriods} departments={visibleDepartments} organizations={organizations} userDepartment={userDepartment} showToast={showToast} />}
           {page === 'admin-users' && <AdminUsers employees={databaseEmployees} showToast={showToast} currentUserId={currentUserId} onCurrentApprovalPermissionChanged={setCanApprovePayroll} />}

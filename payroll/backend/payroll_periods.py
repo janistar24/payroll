@@ -34,6 +34,8 @@ class Payroll_periods:
                    batch.submitted_by_id, submitter.full_name AS submitted_by_name,
                    batch.submitted_at, batch.approved_by_id,
                    approver.full_name AS approved_by_name, batch.approved_at,
+                   batch.review_state, batch.reviewed_at,
+                   reviewer.full_name AS reviewed_by_name,
                    batch.reject_reason, batch.created_at, batch.revision_number,
                    batch.parent_batch_id, batch.revision_type, batch.revision_reason,
                    reviser.full_name AS revision_created_by_name,
@@ -44,6 +46,7 @@ class Payroll_periods:
             JOIN public.departments department ON department.id = batch.department_id
             LEFT JOIN public.users submitter ON submitter.id = batch.submitted_by_id
             LEFT JOIN public.users approver ON approver.id = batch.approved_by_id
+            LEFT JOIN public.users reviewer ON reviewer.id = batch.reviewed_by_id
             LEFT JOIN public.users reviser ON reviser.id = batch.revision_created_by_id
             LEFT JOIN public.users editor ON editor.id = batch.last_edited_by_id
             WHERE batch.is_current = TRUE
@@ -152,6 +155,7 @@ class Payroll_periods:
                    department.code AS department_code, department.name AS department_name,
                    batch.status, batch.submitted_by_id, submitter.full_name AS submitted_by_name,
                    batch.submitted_at, batch.approved_by_id, approver.full_name AS approved_by_name,
+                   batch.review_state, batch.reviewed_at, reviewer.full_name AS reviewed_by_name,
                    batch.approved_at, batch.reject_reason, batch.created_at, batch.revision_number,
                    batch.parent_batch_id, batch.revision_type, batch.revision_reason,
                    reviser.full_name AS revision_created_by_name, batch.is_current,
@@ -162,6 +166,7 @@ class Payroll_periods:
             JOIN public.departments department ON department.id = batch.department_id
             LEFT JOIN public.users submitter ON submitter.id = batch.submitted_by_id
             LEFT JOIN public.users approver ON approver.id = batch.approved_by_id
+            LEFT JOIN public.users reviewer ON reviewer.id = batch.reviewed_by_id
             LEFT JOIN public.users reviser ON reviser.id = batch.revision_created_by_id
             LEFT JOIN public.users editor ON editor.id = batch.last_edited_by_id
             WHERE batch.payroll_period_id = (SELECT payroll_period_id FROM public.payroll_department_batches WHERE id = %s)

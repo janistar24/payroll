@@ -1,5 +1,5 @@
 import json
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from DBHelper import DBHelper
 
@@ -494,9 +494,10 @@ class PayrollWorkflow:
                         raise ValueError("จำนวนวันที่ได้รับค่าจ้างไม่ตรงกับช่วงวันที่ระบุ")
                     if not calculation_reason:
                         raise ValueError("กรุณาระบุเหตุผลการจ่ายเงินเดือนไม่เต็มเดือน")
+                    # Multiply first and round half up, the same as the browser.
                     expected_salary = (
-                        full_month_salary / Decimal(calculation_base_days) * Decimal(payable_days)
-                    ).quantize(Decimal("0.01"))
+                        full_month_salary * Decimal(payable_days) / Decimal(calculation_base_days)
+                    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     base_salary = Decimal(str(row.get("base_salary", expected_salary))).quantize(Decimal("0.01"))
                     if base_salary != expected_salary:
                         raise ValueError("ยอดเงินเดือนรายวันไม่ตรงกับจำนวนวันที่ระบุ")
@@ -671,7 +672,7 @@ class PayrollWorkflow:
 
     def change_batch_status(self, batch_id, action, user_id, reject_reason=None, expected_version=None):
         with self.db.transaction() as cursor:
-            cursor.execute("SELECT status, edit_version, is_current FROM public.payroll_department_batches WHERE id = %s FOR UPDATE", (batch_id,))
+            cursor.execute("SELECT status, edit_version, is_current, review_state FROM public.payroll_department_batches WHERE id = %s FOR UPDATE", (batch_id,))
             record = cursor.fetchone()
             if record is None:
                 raise ValueError("ไม่พบรายการฝ่ายของรอบเงินเดือน")
@@ -683,10 +684,17 @@ class PayrollWorkflow:
             if action == "submit":
                 if current_status not in {"DRAFT", "REJECTED"}:
                     raise ValueError("รายการนี้ไม่สามารถส่งอนุมัติได้")
-                cursor.execute("UPDATE public.payroll_department_batches SET status = 'SUBMITTED', submitted_by_id = %s, submitted_at = NOW(), reject_reason = NULL WHERE id = %s", (user_id, batch_id))
+                cursor.execute("SELECT 1 FROM public.users users JOIN public.roles roles ON roles.id = users.role_id WHERE roles.code = 'reviewer' AND users.is_active = TRUE LIMIT 1")
+                if cursor.fetchone() is None:
+                    raise ValueError("ยังไม่มีผู้ตรวจสอบที่เปิดใช้งาน กรุณาให้แอดมินกำหนดผู้ตรวจสอบก่อน")
+                cursor.execute("UPDATE public.payroll_department_batches SET status = 'SUBMITTED', review_state = 'PENDING_REVIEW', reviewed_by_id = NULL, reviewed_at = NULL, submitted_by_id = %s, submitted_at = NOW(), reject_reason = NULL WHERE id = %s", (user_id, batch_id))
+            elif action == "review":
+                if current_status != "SUBMITTED" or record[3] != "PENDING_REVIEW":
+                    raise ValueError("ส่งต่อได้เฉพาะรายการที่รอผู้ตรวจสอบ")
+                cursor.execute("UPDATE public.payroll_department_batches SET review_state = 'REVIEWED', reviewed_by_id = %s, reviewed_at = NOW() WHERE id = %s", (user_id, batch_id))
             elif action == "approve":
-                if current_status != "SUBMITTED":
-                    raise ValueError("อนุมัติได้เฉพาะรายการที่รออนุมัติ")
+                if current_status != "SUBMITTED" or record[3] != "REVIEWED":
+                    raise ValueError("ผู้ตรวจสอบต้องส่งต่อรายการก่อนผู้บริหารอนุมัติ")
                 cursor.execute("UPDATE public.payroll_department_batches SET status = 'APPROVED', approved_by_id = %s, approved_at = NOW() WHERE id = %s", (user_id, batch_id))
                 cursor.execute(
                     """
@@ -702,7 +710,7 @@ class PayrollWorkflow:
             elif action == "reject":
                 if current_status != "SUBMITTED":
                     raise ValueError("ส่งกลับแก้ไขได้เฉพาะรายการที่รออนุมัติ")
-                cursor.execute("UPDATE public.payroll_department_batches SET status = 'REJECTED', reject_reason = %s WHERE id = %s", (reject_reason, batch_id))
+                cursor.execute("UPDATE public.payroll_department_batches SET status = 'REJECTED', review_state = 'NOT_REQUIRED', reject_reason = %s WHERE id = %s", (reject_reason, batch_id))
             else:
                 raise ValueError("คำสั่งเปลี่ยนสถานะไม่ถูกต้อง")
 

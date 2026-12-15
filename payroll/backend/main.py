@@ -194,6 +194,17 @@ async def prevent_duplicate_mutations(request: Request, call_next):
         raise
 
 
+def _apply_migration(name):
+    """Run one additive migration file in a single transaction."""
+    sql = (Path(__file__).parent / 'migrations' / name).read_text(encoding='utf-8')
+    # Remove single-line comments first: a comment may itself contain a semicolon.
+    sql = '\n'.join(line.split('--', 1)[0] for line in sql.splitlines())
+    with db.transaction() as cursor:
+        for statement in sql.split(';'):
+            if statement.strip():
+                cursor.execute(statement)
+
+
 @app.on_event("startup")
 def warm_database_connections():
     """Move connection setup out of the first login request."""
@@ -208,14 +219,13 @@ def warm_database_connections():
         )
         reviewer_role, _ = db.fetch("SELECT EXISTS (SELECT 1 FROM public.roles WHERE code = 'reviewer')")
         if reviewer_columns[0][0] != 4 or not reviewer_role[0][0]:
-            migration_sql = (Path(__file__).parent / 'migrations' / '029_payroll_reviewer.sql').read_text(encoding='utf-8')
-            # This migration has single-line SQL comments. Remove them before
-            # splitting statements: a comment may itself contain a semicolon.
-            migration_sql = '\n'.join(line.split('--', 1)[0] for line in migration_sql.splitlines())
-            with db.transaction() as cursor:
-                for statement in migration_sql.split(';'):
-                    if statement.strip():
-                        cursor.execute(statement)
+            _apply_migration('029_payroll_reviewer.sql')
+        review_right_column, _ = db.fetch(
+            """SELECT COUNT(*) FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'can_review_payroll'"""
+        )
+        if not review_right_column[0][0]:
+            _apply_migration('030_payroll_review_right.sql')
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:
@@ -874,6 +884,16 @@ def _department_scope(user):
     return None
 
 
+def _can_review(user):
+    """A dedicated reviewer account, or any account that was given the review right."""
+    return user["role"] == "reviewer" or bool(user.get("can_review_payroll"))
+
+
+def _block_reviewer_account(user):
+    if user["role"] == "reviewer":
+        raise HTTPException(status_code=403, detail="ผู้ตรวจสอบดูข้อมูลได้ แต่แก้ไขข้อมูลพนักงานไม่ได้")
+
+
 def _require_global_payroll_role(user):
     if user["role"] not in {"director", "admin", "reviewer", "finance"}:
         raise HTTPException(status_code=403, detail="ไม่มีสิทธิ์ดูข้อมูลเงินเดือนทุกฝ่าย")
@@ -1181,6 +1201,17 @@ def assign_reviewer(user_id: int, user=Depends(get_current_user)):
         raise HTTPException(status_code=400, detail=str(error))
 
 
+@app.post("/api/users/{user_id}/revoke-reviewer")
+def revoke_reviewer(user_id: int, user=Depends(get_current_user)):
+    _require_admin(user)
+    try:
+        auth_service.revoke_reviewer(user_id)
+        audit_logger.log(user["id"], "REVOKE_REVIEWER", "user", user_id)
+        return {"success": True}
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+
 @app.delete("/api/users/{user_id}")
 def delete_user(user_id: int, user=Depends(get_current_user)):
     try:
@@ -1394,6 +1425,7 @@ def create_employee(request: EmployeeSave, user=Depends(get_current_user)):
 def update_employee(employee_id: int, request: EmployeeSave, user=Depends(get_current_user)):
     try:
         _require_payroll_role(user)
+        _block_reviewer_account(user)
         current_error, current_employee = employees_service.read(employee_id)
         if current_error["Is Error"]:
             raise HTTPException(status_code=404, detail="ไม่พบพนักงาน")
@@ -1416,6 +1448,7 @@ def update_employee(employee_id: int, request: EmployeeSave, user=Depends(get_cu
 @app.patch("/api/employees/{employee_id}/status")
 def update_employee_status(employee_id: int, request: EmployeeStatusUpdate, user=Depends(get_current_user)):
     _require_payroll_role(user)
+    _block_reviewer_account(user)
     error, employee = employees_service.read(employee_id)
     if error["Is Error"]:
         raise HTTPException(status_code=404, detail=error["Error Message"])
@@ -1431,6 +1464,7 @@ def update_employee_status(employee_id: int, request: EmployeeStatusUpdate, user
 @app.patch("/api/employees/{employee_id}/email")
 def update_employee_email(employee_id: int, request: EmployeeEmailUpdate, user=Depends(get_current_user)):
     _require_payroll_role(user)
+    _block_reviewer_account(user)
     error, employee = employees_service.read(employee_id)
     if error["Is Error"]:
         raise HTTPException(status_code=404, detail=error["Error Message"])
@@ -1972,22 +2006,21 @@ def get_payroll_batch_version(batch_id: int, user=Depends(get_current_user)):
 @app.post("/api/payroll_department_batches/{batch_id}/action")
 def change_payroll_batch_status(batch_id: int, request: PayrollBatchAction, user=Depends(get_current_user)):
     try:
-        batch = _ensure_batch_access(batch_id, user, allow_approval=request.action == "approve" or (request.action == "reject" and user["role"] != "reviewer"))
-        if request.action == "submit" and user["role"] not in {"hr", "admin"}:
-            raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ส่งรอบเงินเดือน")
-        if request.action == "review" and user["role"] != "reviewer":
-            raise HTTPException(status_code=403, detail="เฉพาะผู้ตรวจสอบเท่านั้นที่ส่งต่อผู้บริหารได้")
+        reviewing = request.action == "review"
         if request.action == "reject":
             review_state, _ = db.fetch("SELECT review_state FROM public.payroll_department_batches WHERE id = %s", (batch_id,))
             if not review_state:
                 raise HTTPException(status_code=404, detail="ไม่พบรายการฝ่ายของรอบเงินเดือน")
-            required_role = "reviewer" if review_state[0][0] == "PENDING_REVIEW" else "director"
-            if user["role"] != required_role and not (required_role == "director" and user["role"] == "admin" and user.get("can_approve_payroll")):
-                raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ส่งกลับแก้ไขในขั้นตอนนี้")
+            reviewing = review_state[0][0] == "PENDING_REVIEW"
+        batch = _ensure_batch_access(batch_id, user, allow_approval=request.action in {"approve", "reject"} and not reviewing)
+        if request.action == "submit" and user["role"] not in {"hr", "admin"}:
+            raise HTTPException(status_code=403, detail="บัญชีนี้ไม่มีสิทธิ์ส่งรอบเงินเดือน")
+        if reviewing and not _can_review(user):
+            raise HTTPException(status_code=403, detail="ขั้นตอนนี้ทำได้เฉพาะผู้ตรวจสอบ")
         if request.action == "approve" and user["role"] == "reviewer":
             raise HTTPException(status_code=403, detail="ผู้ตรวจสอบไม่สามารถอนุมัติรอบเงินเดือนได้")
         is_authorized_admin = user["role"] == "admin" and bool(user.get("can_approve_payroll"))
-        if request.action in {"approve", "reject"} and user["role"] != "reviewer" and batch.get("submitted_by_id") == user["id"] and not is_authorized_admin:
+        if request.action in {"approve", "reject"} and not reviewing and batch.get("submitted_by_id") == user["id"] and not is_authorized_admin:
             raise HTTPException(status_code=403, detail="ไม่สามารถอนุมัติหรือส่งกลับแก้ไขรายการที่ตนเองส่งอนุมัติได้")
         payroll_workflow_service.change_batch_status(
             batch_id, request.action, user["id"], request.reject_reason.strip() if request.reject_reason else None,

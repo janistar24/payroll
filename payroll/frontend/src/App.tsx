@@ -17,7 +17,7 @@ import {
 import { createPosition, getPositions, type Position } from './api/positions'
 import { getAppData } from './api/bootstrap'
 import { checkCurrentSession, clearAccessToken, getAccessToken, getCurrentUser, getAuthSessions, loginWithDatabase, logoutCurrentSession, revokeAuthSession, SessionLimitError, type AuthSession, type AuthUser } from './api/auth'
-import { activateSystemUser, approveAccessRequest, assignReviewer, changeMyPassword, changeMyUsername, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
+import { activateSystemUser, approveAccessRequest, assignReviewer, changeMyPassword, changeMyUsername, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, revokeReviewer, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
 import { getInvite, submitInvite, type InviteData } from './api/invites'
 import { createPayrollPeriod, createPayrollRevision, deletePayrollPeriod, getPayrollBatchHistory, getPayrollBatchVersion, getPayrollChangeNotes, getPayrollSyncVersion, getPayslipPdf, payrollBatchAction, restorePayrollBatchVersion, savePayrollBatchItems, sendPayslipEmail, type PayrollBatchRecord, type PayrollChangeNote, type PayrollPeriodRecord } from './api/payroll'
 import { createPayItemType, renamePayItemType, savePayrollBatchColumns, type PayItemType } from './api/payItemTypes'
@@ -798,6 +798,16 @@ const statusLabel: Record<DeptStatus, string> = {
   draft: 'แบบร่าง', review_pending: 'รอผู้ตรวจสอบ', pending: 'รอผู้บริหารอนุมัติ', approved: 'อนุมัติแล้ว', rejected: 'ส่งกลับแก้ไข', closed: 'ปิดรอบแล้ว',
 }
 
+// One status for a whole period: the earliest step any department is still waiting on.
+const periodStatusOf = (depts: DeptPayroll[]): { type: DeptStatus; label: string } => {
+  const waiting: Array<[DeptStatus, string]> = [['review_pending', 'รอผู้ตรวจสอบ'], ['pending', 'รอผู้บริหารอนุมัติ'], ['rejected', 'ส่งกลับแก้ไข'], ['draft', 'แบบร่าง']]
+  for (const [status, label] of waiting) {
+    const count = depts.filter(dept => dept.status === status).length
+    if (count) return { type: status, label: `${label} ${count}/${depts.length} ฝ่าย` }
+  }
+  return { type: 'approved', label: `เสร็จสิ้น ${depts.length}/${depts.length} ฝ่าย` }
+}
+
 function StatusBadge({ s }: { s: DeptStatus }) {
   const dot: Record<DeptStatus, string> = { draft:'●', review_pending:'◔', pending:'◔', approved:'✓', rejected:'✕', closed:'■' }
   return <span className={`badge badge-${s}`}>{dot[s]} {statusLabel[s]}</span>
@@ -871,7 +881,7 @@ function Modal({ title, children, onClose, size, closeOnBackdrop = true }: { tit
 
 // ─── Sidebar ─────────────────────────────────────────────────────────────────
 
-function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page: Page; setPage: (p: Page) => void; canApprovePayroll: boolean }) {
+function Sidebar({ role, page, setPage, canApprovePayroll, canReview = false }: { canReview?: boolean; role: Role; page: Page; setPage: (p: Page) => void; canApprovePayroll: boolean }) {
   type NavEntry = { id: Page; label: string; icon: string }
   const hrNav: NavEntry[] = [
     { id: 'dashboard', label: 'หน้าหลัก', icon: '🏠' },
@@ -906,7 +916,9 @@ function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page:
     { id: 'admin-users',   label: 'จัดการผู้ใช้งาน', icon: '👤' },
     { id: 'admin-logs',    label: 'บันทึกการใช้งาน', icon: '🛡️' },
   ]
-  const navItems = role === 'hr' ? hrNav : role === 'director' ? dirNav : role === 'reviewer' ? reviewerNav : adminNav
+  const roleNav = role === 'hr' ? hrNav : role === 'director' ? dirNav : role === 'reviewer' ? reviewerNav : adminNav
+  // An account that was given the review right keeps its own menu and gains the review page.
+  const navItems = canReview && role !== 'reviewer' ? [roleNav[0], reviewerNav[1], ...roleNav.slice(1)] : roleNav
 
   return (
     <aside className="sidebar flex flex-col" style={{ width: 220, minWidth: 220, height: '100vh', position: 'sticky', top: 0, flexShrink: 0 }}>
@@ -923,7 +935,7 @@ function Sidebar({ role, page, setPage, canApprovePayroll }: { role: Role; page:
       {/* Nav */}
       <nav className="flex-1 px-3 py-3 overflow-y-auto">
         {navItems.map(n => (
-          <button key={n.id} className={`nav-item ${page === n.id || (page === 'period-detail' && n.id === 'periods') || (page === 'dept-table' && n.id === 'periods') || (page === 'director-detail' && n.id === (role === 'reviewer' ? 'reviewer-approvals' : 'director-approvals')) || (page === 'employee-form' && n.id === 'employees') ? 'active' : ''}`}
+          <button key={n.id} className={`nav-item ${page === n.id || (page === 'period-detail' && n.id === 'periods') || (page === 'dept-table' && n.id === 'periods') || (page === 'director-detail' && n.id === (canReview ? 'reviewer-approvals' : 'director-approvals')) || (page === 'employee-form' && n.id === 'employees') ? 'active' : ''}`}
             onClick={() => setPage(n.id)}>
             <span style={{ fontSize: 15, width: 20, textAlign: 'center' }}>{n.icon}</span>
             <span>{n.label}</span>
@@ -1252,13 +1264,14 @@ function DashboardAnalogClock() {
   )
 }
 
-function Dashboard({ role, userName, userDepartment, periods, employees, departments, setPage, setActivePeriodId, setActiveDeptId, showToast, announcementOpenSignal, onAnnouncementOpenConsumed }: {
+function Dashboard({ role, userName, userDepartment, periods, employees, departments, setPage, setActivePeriodId, setActiveDeptId, showToast, announcementOpenSignal, onAnnouncementOpenConsumed, canReview = false }: {
   role: Role; userName: string; userDepartment: string | null; periods: PayrollPeriod[];
   employees: DatabaseEmployee[]; departments: Department[];
   setPage: (p: Page) => void; setActivePeriodId: (id: string) => void; setActiveDeptId: (id: string) => void;
   showToast: (message: string, type?: 'success' | 'error') => void;
   announcementOpenSignal: number;
   onAnnouncementOpenConsumed: () => void;
+  canReview?: boolean
 }) {
   const [announcements, setAnnouncements] = useState<SystemAnnouncement[]>([])
   const [showAnnouncementModal, setShowAnnouncementModal] = useState(false)
@@ -1670,7 +1683,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
       </section>
 
       {/* Recent list */}
-      <div ref={recentPeriodsRef} className={`card dashboard-recent-periods ${(role === 'director' || role === 'reviewer' || role === 'admin') ? 'dashboard-recent-periods-detailed' : ''} ${isRecentPeriodsHighlighted ? 'is-highlighted' : ''}`} style={{ padding: 24 }}>
+      <div ref={recentPeriodsRef} className={`card dashboard-recent-periods ${(role === 'director' || role === 'reviewer' || role === 'admin' || canReview) ? 'dashboard-recent-periods-detailed' : ''} ${isRecentPeriodsHighlighted ? 'is-highlighted' : ''}`} style={{ padding: 24 }}>
         <div className="flex items-center justify-between mb-4">
           <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>รายการรอบเงินเดือนล่าสุด{reportDepartment ? ` · ${reportDepartment}` : ''}</div>
           <button className="btn btn-ghost btn-sm" style={{ color: 'var(--purple-600)' }} onClick={() => setPage('periods')}>ดูทั้งหมด →</button>
@@ -1685,7 +1698,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                 <th style={{ textAlign: 'right' }}>รายการรับรวม (บาท)</th>
                 <th style={{ textAlign: 'right' }}>ยอดรับสุทธิรวม (บาท)</th>
                 <th>สถานะ</th>
-                {(role === 'director' || role === 'reviewer' || role === 'admin') && <th style={{ width: 54, textAlign: 'center' }} aria-label="ดูสถานะแยกฝ่าย" />}
+                {(role === 'director' || role === 'reviewer' || role === 'admin' || canReview) && <th style={{ width: 54, textAlign: 'center' }} aria-label="ดูสถานะแยกฝ่าย" />}
               </tr>
             </thead>
             <tbody>
@@ -1706,13 +1719,9 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                     })()
                   : periodTotals(period)
                 const isExpanded = expandedDashboardPeriodId === period.id
-                const completedCount = period.depts.filter(department => ['approved', 'closed'].includes(department.status)).length
-                const remainingCount = period.depts.length - completedCount
                 const periodStatus = scopedDepartment
                   ? { type: scopedDepartment.status, label: statusLabel[scopedDepartment.status] }
-                  : remainingCount > 0
-                    ? { type: 'pending', label: `รอดำเนินการ ${remainingCount}/${period.depts.length} ฝ่าย` }
-                    : { type: 'approved', label: `เสร็จสิ้น ${completedCount}/${period.depts.length} ฝ่าย` }
+                  : periodStatusOf(period.depts)
                 return (
                   <Fragment key={period.id}>
                     <tr key={period.id} style={{ cursor: 'pointer' }} onClick={() => {
@@ -1732,7 +1741,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                       <td>
                         <span className={`badge badge-${periodStatus.type}`} title="ดูรายละเอียดสถานะแยกฝ่ายจากปุ่มลูกศรด้านขวา">{periodStatus.label}</span>
                       </td>
-                      {(role === 'director' || role === 'reviewer' || role === 'admin') && (
+                      {(role === 'director' || role === 'reviewer' || role === 'admin' || canReview) && (
                         <td style={{ textAlign: 'center' }}>
                           <button
                             className="btn btn-ghost btn-sm"
@@ -1747,7 +1756,7 @@ function Dashboard({ role, userName, userDepartment, periods, employees, departm
                         </td>
                       )}
                     </tr>
-                    {(isExpanded || isDashboardPrinting) && (role === 'director' || role === 'reviewer' || role === 'admin') && (
+                    {(isExpanded || isDashboardPrinting) && (role === 'director' || role === 'reviewer' || role === 'admin' || canReview) && (
                       <tr key={`${period.id}-approval-drawer`} className="dashboard-approval-drawer">
                         <td colSpan={7} style={{ padding: '14px 16px 18px', background: '#FAF9FF' }}>
                           <div className="flex items-center justify-between gap-3" style={{ marginBottom: 10 }}>
@@ -1865,11 +1874,7 @@ function PeriodsPage({ periods, departments, setPage, setActivePeriodId, setActi
           <div className="card empty-state"><div className="empty-icon">📅</div><div>ยังไม่มีรอบเงินเดือน</div></div>
         ) : periods.map(p => {
           const t = periodTotals(p)
-          const completedCount = p.depts.filter(d => ['approved', 'closed'].includes(d.status)).length
-          const remainingCount = p.depts.length - completedCount
-          const periodStatus = remainingCount > 0
-            ? { type: 'pending', label: `รอดำเนินการ ${remainingCount}/${p.depts.length} ฝ่าย` }
-            : { type: 'approved', label: `เสร็จสิ้น ${completedCount}/${p.depts.length} ฝ่าย` }
+          const periodStatus = periodStatusOf(p.depts)
           return (
             <div key={p.id} className="card" style={{ padding: '20px 24px', cursor: 'pointer', transition: 'box-shadow 0.15s' }}
               onClick={() => {
@@ -1942,8 +1947,9 @@ function PeriodsPage({ periods, departments, setPage, setActivePeriodId, setActi
 
 // ─── Period Detail ────────────────────────────────────────────────────────────
 
-function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
+function PeriodDetail({ period, setPage, setActiveDeptId, role, canReview = false }: {
   period: PayrollPeriod; setPage: (p: Page) => void; setActiveDeptId: (id: string) => void; role: Role;
+  canReview?: boolean
 }) {
   const t = periodTotals(period)
   const [sort, setSort] = useState<{ key: string; direction: SortDirection }>({ key: 'department', direction: 'asc' })
@@ -2005,7 +2011,7 @@ function PeriodDetail({ period, setPage, setActiveDeptId, role }: {
                         </button>
                       )}
                       {(role === 'reviewer' || d.status === 'review_pending' || d.status === 'pending' || d.status === 'approved' || d.status === 'closed') && (
-                        <button className="btn btn-secondary btn-xs" onClick={() => { setActiveDeptId(d.id); setPage(role !== 'hr' ? 'director-detail' : 'dept-table') }}>ดู</button>
+                        <button className="btn btn-secondary btn-xs" onClick={() => { setActiveDeptId(d.id); setPage(role !== 'hr' || (canReview && d.status === 'review_pending') ? 'director-detail' : 'dept-table') }}>ดู</button>
                       )}
                     </div>
                   </td>
@@ -3619,15 +3625,20 @@ function DirectorApprovals({ periods, setPage, setActivePeriodId, setActiveDeptI
 // ─── Director Detail ──────────────────────────────────────────────────────────
 
 function PayrollApprovalSteps({ status, reviewedBy, reviewedAt }: { status: DeptStatus; reviewedBy?: string; reviewedAt?: string }) {
-  const submitted = status !== 'draft' && status !== 'rejected'
-  const reviewed = Boolean(reviewedAt)
-  const approved = status === 'approved' || status === 'closed'
-  const legacy = !reviewed && (status === 'pending' || approved)
-  return <div aria-label="ขั้นตอนการพิจารณารอบเงินเดือน" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: 'var(--text-secondary)', fontSize: 12.5, marginBottom: 14 }}>
-    <span style={{ color: submitted ? '#15803D' : 'var(--text-muted)' }}>{submitted ? '✓' : '○'} ส่งข้อมูลเงินเดือน</span><span>›</span>
-    <span style={{ color: reviewed ? '#15803D' : status === 'review_pending' ? 'var(--purple-600)' : 'var(--text-muted)' }}>{reviewed ? '✓' : legacy ? '–' : '○'} {legacy ? 'รอบเดิมไม่มีขั้นผู้ตรวจสอบ' : `ตรวจสอบโดยผู้ตรวจสอบ${reviewed && reviewedBy ? ` (${reviewedBy})` : ''}`}</span><span>›</span>
-    <span style={{ color: approved ? '#15803D' : status === 'pending' ? 'var(--purple-600)' : 'var(--text-muted)' }}>{approved ? '✓' : '○'} อนุมัติโดยผู้บริหาร</span>
-  </div>
+  const current = status === 'review_pending' ? 1 : status === 'pending' ? 2 : status === 'approved' || status === 'closed' ? 3 : 0
+  const finished = status === 'approved' || status === 'closed'
+  // Batches submitted before the reviewer step existed never passed through it.
+  const skippedReview = current >= 2 && !reviewedAt
+  const labels = [status === 'rejected' ? 'ส่งกลับแก้ไข' : 'แบบร่าง', 'รอผู้ตรวจสอบ', 'รอผู้บริหารอนุมัติ', 'อนุมัติแล้ว']
+  return <ol className="workflow-steps" aria-label="ขั้นตอนการพิจารณารอบเงินเดือน">
+    {labels.map((label, index) => {
+      const skipped = index === 1 && skippedReview
+      const done = !skipped && (index < current || finished)
+      const mark = skipped ? '–' : done ? '✓' : index === current ? (status === 'rejected' ? '↩' : '●') : '○'
+      const title = skipped ? 'รอบนี้ส่งก่อนมีขั้นผู้ตรวจสอบ' : index === 1 && done && reviewedBy ? `ตรวจโดย ${reviewedBy}` : undefined
+      return <li key={label} className={done ? 'done' : undefined} aria-current={index === current && !finished ? 'step' : undefined} title={title}>{mark} {label}</li>
+    })}
+  </ol>
 }
 
 function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPayroll, payItemTypes, canApprovePayroll, currentUserId, canManagePayroll, reviewer = false }: {
@@ -5419,7 +5430,7 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
     }
   }
   const promoteReviewer = async (target: SystemUser) => {
-    if (assigningReviewerId !== null || !window.confirm(`กำหนด ${target.full_name} เป็นผู้ตรวจสอบเงินเดือนทุกฝ่ายใช่หรือไม่?`)) return
+    if (assigningReviewerId !== null || !window.confirm(`เพิ่มสิทธิ์ผู้ตรวจสอบเงินเดือนทุกฝ่ายให้ ${target.full_name} ใช่หรือไม่?`)) return
     setAssigningReviewerId(target.id)
     try {
       await assignReviewer(target.id)
@@ -5429,6 +5440,30 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
     finally { setAssigningReviewerId(null) }
   }
   const linkedEmployeeIds = new Set(users.map(user => user.employee_id).filter((id): id is number => id !== null))
+  const holdsReview = (user: SystemUser) => user.role === 'reviewer' || Boolean(user.can_review_payroll)
+  const hasReviewer = users.some(user => user.is_active && holdsReview(user))
+  // Choosing the reviewer right for an employee who has an account adds it to that account.
+  const existingAccount = newRole === 'reviewer' ? users.find(user => user.employee_id === Number(employeeId)) : undefined
+  const grantToExisting = async () => {
+    if (!existingAccount || creatingUser) return
+    setCreatingUser(true)
+    try {
+      await assignReviewer(existingAccount.id)
+      showToast(`เพิ่มสิทธิ์ผู้ตรวจสอบให้ ${existingAccount.username} แล้ว บัญชีนี้ต้องเข้าสู่ระบบใหม่`, 'success')
+      setShowCreate(false); setEmployeeId(''); void load()
+    } catch (error) { showToast(error instanceof Error ? error.message : 'กำหนดผู้ตรวจสอบไม่สำเร็จ', 'error') }
+    finally { setCreatingUser(false) }
+  }
+  const removeReviewer = async (target: SystemUser) => {
+    if (assigningReviewerId !== null || !window.confirm(`ยกเลิกสิทธิ์ผู้ตรวจสอบของ ${target.full_name} ใช่หรือไม่?`)) return
+    setAssigningReviewerId(target.id)
+    try {
+      await revokeReviewer(target.id)
+      await load()
+      showToast('ยกเลิกสิทธิ์ผู้ตรวจสอบแล้ว', 'success')
+    } catch (error) { showToast(error instanceof Error ? error.message : 'ยกเลิกสิทธิ์ไม่สำเร็จ', 'error') }
+    finally { setAssigningReviewerId(null) }
+  }
   return (
     <div className="anim">
       <PageHeader title="จัดการผู้ใช้งาน" subtitle="สร้างบัญชีโดยผูกกับข้อมูลพนักงานจริง" actions={<div className="flex gap-2"><button className="btn btn-secondary" aria-busy={refreshing} disabled={refreshing} onClick={() => void refreshUsers()}><BusyLabel busy={refreshing} label="กำลังรีเฟรช…">↻ รีเฟรช</BusyLabel></button><button className="btn btn-secondary" onClick={() => setShowInvite(true)}>✉ สร้างคำเชิญ</button><button className="btn btn-primary" onClick={() => setShowCreate(true)}>+ เพิ่มผู้ใช้งาน</button></div>} />
@@ -5441,13 +5476,14 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
                 <td style={{ fontFamily: 'monospace', fontSize: 13 }}>{u.username}</td>
                 <td style={{ fontWeight: 500 }}>{u.full_name}</td>
                 <td style={{ color: u.department_name ? 'var(--text-secondary)' : 'var(--text-muted)', fontSize: 12.5 }}>{u.department_name || '–'}</td>
-                <td><span style={{ background: 'var(--purple-100)', color: 'var(--purple-600)', borderRadius: 99, padding: '2px 10px', fontSize: 12, fontWeight: 600 }}>{roleLabel[u.role]}</span></td>
-                <td>{u.role === 'director' ? <span className="badge badge-approved">✓ ตามสิทธิ์ผู้บริหาร</span> : u.role === 'admin' ? <button className={`btn btn-xs ${u.can_approve_payroll ? 'btn-approve' : 'btn-secondary'}`} aria-busy={changingApprovalPermissionId === u.id} disabled={changingApprovalPermissionId !== null} onClick={() => void changeApprovalPermission(u)}><BusyLabel busy={changingApprovalPermissionId === u.id} label="กำลังบันทึก…">{u.can_approve_payroll ? '✓ อนุญาต' : 'ไม่อนุญาต'}</BusyLabel></button> : <span style={{ color: 'var(--text-muted)' }}>–</span>}</td>
+                <td><span style={{ background: 'var(--purple-100)', color: 'var(--purple-600)', borderRadius: 99, padding: '2px 10px', fontSize: 12, fontWeight: 600 }}>{roleLabel[u.role]}</span>{u.role !== 'reviewer' && u.can_review_payroll && <span className="badge badge-review_pending" style={{ marginLeft: 6 }}>+ ผู้ตรวจสอบ</span>}</td>
+                <td>{u.role === 'director' ? <span className="badge badge-approved">✓ ตามสิทธิ์ผู้บริหาร</span> : u.role === 'admin' && !u.can_review_payroll ? <button className={`btn btn-xs ${u.can_approve_payroll ? 'btn-approve' : 'btn-secondary'}`} aria-busy={changingApprovalPermissionId === u.id} disabled={changingApprovalPermissionId !== null} onClick={() => void changeApprovalPermission(u)}><BusyLabel busy={changingApprovalPermissionId === u.id} label="กำลังบันทึก…">{u.can_approve_payroll ? '✓ อนุญาต' : 'ไม่อนุญาต'}</BusyLabel></button> : <span style={{ color: 'var(--text-muted)' }}>–</span>}</td>
                 <td><span className={`badge ${u.is_active ? 'badge-approved' : 'badge-rejected'}`}>{u.is_active ? '● ใช้งานอยู่' : '● ปิดการใช้งาน'}</span></td>
                 <td>
                   <div className="flex gap-1">
                     <button className="btn btn-ghost btn-xs" onClick={() => void reset(u)}>รีเซ็ตรหัสผ่าน</button>
-                    {u.role !== 'reviewer' && u.id !== currentUserId && !users.some(account => account.role === 'reviewer' && account.is_active) && <button className="btn btn-secondary btn-xs" disabled={assigningReviewerId !== null} onClick={() => void promoteReviewer(u)}>กำหนดเป็นผู้ตรวจสอบ</button>}
+                    {u.can_review_payroll && u.role !== 'reviewer' && <button className="btn btn-secondary btn-xs" disabled={assigningReviewerId !== null} onClick={() => void removeReviewer(u)}>ยกเลิกสิทธิ์ผู้ตรวจสอบ</button>}
+                    {!hasReviewer && u.is_active && u.employee_id !== null && u.role !== 'director' && !u.can_approve_payroll && u.id !== currentUserId && <button className="btn btn-secondary btn-xs" disabled={assigningReviewerId !== null} onClick={() => void promoteReviewer(u)}>กำหนดเป็นผู้ตรวจสอบ</button>}
                   </div>
                 </td>
                 <td><div className="flex gap-1"><button className="btn btn-secondary btn-xs" aria-busy={changingAccountStatusId === u.id} disabled={changingAccountStatusId !== null} onClick={() => void changeAccountStatus(u)}><BusyLabel busy={changingAccountStatusId === u.id} label="กำลังบันทึก…">{u.is_active ? 'ปิดการใช้งาน' : 'เปิดการใช้งาน'}</BusyLabel></button><button className="btn btn-danger btn-xs" disabled={changingAccountStatusId !== null} onClick={() => setDeleteTarget(u)}>ลบบัญชี</button></div></td>
@@ -5461,12 +5497,14 @@ function AdminUsers({ employees, showToast, currentUserId, onCurrentApprovalPerm
       {approvalRequest && <Modal title={rejectMode ? 'ไม่อนุมัติสิทธิ์' : 'ตรวจสอบและอนุมัติ'} onClose={() => setApprovalRequest(null)}><div className="flex flex-col gap-4"><div style={{ padding: '10px 12px', background: rejectMode ? '#FFF4F2' : '#F7F4FF', borderRadius: 10, fontSize: 13 }}><strong>{String(approvalRequest.employee_data.prefix ?? '')}{String(approvalRequest.employee_data.first_name ?? '')} {String(approvalRequest.employee_data.last_name ?? '')}</strong><br /><span style={{ color: 'var(--text-secondary)' }}>{approvalRequest.username} · {approvalRequest.invited_email}</span></div>{rejectMode ? <><FormField label="เหตุผล (ไม่บังคับ)"><textarea className="inp" value={rejectionReason} onChange={event => setRejectionReason(event.target.value)} rows={3} placeholder="ระบุเหตุผลที่ไม่อนุมัติ" /></FormField><div className="flex justify-end gap-3"><button className="btn btn-secondary" onClick={() => setRejectMode(false)}>กลับ</button><button className="btn btn-danger" onClick={() => void rejectRequest()}>ไม่อนุมัติและปิดคำขอ</button></div></> : <><FormField label="กำหนดสิทธิ์เป็น :" required><select className="inp" value={approvalRole} onChange={event => setApprovalRole(event.target.value as Role)}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option></select></FormField><div className="flex justify-end gap-3"><button className="btn btn-secondary" onClick={() => setApprovalRequest(null)}>ยกเลิก</button><button className="btn btn-danger" onClick={() => setRejectMode(true)}>ไม่อนุมัติสิทธิ์</button><button className="btn btn-primary" onClick={() => void approveRequest()}>อนุมัติและเปิดใช้งาน</button></div></>}</div></Modal>}
       {showCreate && <Modal title="เพิ่มผู้ใช้งาน" onClose={() => setShowCreate(false)}><div className="flex flex-col gap-4">
         <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>เลือกพนักงานที่มีข้อมูลจริงแล้ว ระบบจะใช้ชื่อและอีเมลจากข้อมูลพนักงานโดยอัตโนมัติ</div>
-        <FormField label="พนักงาน" required><select className="inp" value={employeeId} onChange={e => setEmployeeId(e.target.value)}><option value="">เลือกพนักงาน</option>{employees.filter(e => !linkedEmployeeIds.has(e.id)).map(e => <option key={e.id} value={e.id}>{e.prefix}{e.first_name} {e.last_name}</option>)}</select></FormField>
+        <FormField label="พนักงาน" required><select className="inp" value={employeeId} onChange={e => setEmployeeId(e.target.value)}><option value="">เลือกพนักงาน</option>{employees.filter(e => newRole === 'reviewer' || !linkedEmployeeIds.has(e.id)).map(e => { const account = users.find(user => user.employee_id === e.id); return <option key={e.id} value={e.id}>{e.prefix}{e.first_name} {e.last_name}{account ? ` (มีบัญชี ${account.username} แล้ว)` : ''}</option> })}</select></FormField>
+        {existingAccount ? <div style={{ fontSize: 13, background: '#F6F3FF', borderRadius: 10, padding: '10px 12px', lineHeight: 1.65 }}>พนักงานคนนี้มีบัญชี <strong>{existingAccount.username}</strong> อยู่แล้ว ระบบจะเพิ่มสิทธิ์ผู้ตรวจสอบในบัญชีเดิม ใช้ชื่อผู้ใช้และรหัสผ่านเดิม (หากต้องการรหัสชั่วคราว ให้กด “รีเซ็ตรหัสผ่าน”)</div> : <>
         <FormField label="ชื่อผู้ใช้" required><input className="inp" value={username} onChange={e => setUsername(e.target.value)} /></FormField>
         <FormField label="รหัสผ่านชั่วคราว (อย่างน้อย 8 ตัวอักษร)" required><input className="inp" type="password" value={temporaryPassword} onChange={e => setTemporaryPassword(e.target.value)} /></FormField>
-        <FormField label="สิทธิ์" required><select className="inp" value={newRole} onChange={e => { const role = e.target.value as Role; setNewRole(role); if (role !== 'admin') setNewCanApprovePayroll(false) }}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option><option value="reviewer">ผู้ตรวจสอบ (ทุกฝ่าย)</option></select></FormField>
+        </>}
+        <FormField label="สิทธิ์" required><select className="inp" value={newRole} onChange={e => { const role = e.target.value as Role; setNewRole(role); if (role !== 'admin') setNewCanApprovePayroll(false); if (role !== 'reviewer' && linkedEmployeeIds.has(Number(employeeId))) setEmployeeId('') }}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option><option value="reviewer">ผู้ตรวจสอบ (ทุกฝ่าย)</option></select></FormField>
         {newRole === 'admin' && <label className="flex items-center gap-2" style={{ fontSize: 13, cursor: 'pointer' }}><input type="checkbox" checked={newCanApprovePayroll} onChange={event => setNewCanApprovePayroll(event.target.checked)} /><span><strong>อนุญาตให้อนุมัติรอบเงินเดือน</strong><br /><span style={{ color: 'var(--text-muted)' }}>บัญชีนี้สามารถอนุมัติรายการที่ตนเองส่งได้</span></span></label>}
-        <div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={creatingUser} onClick={() => setShowCreate(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={creatingUser} disabled={!employeeId || username.trim().length < 3 || temporaryPassword.length < 8 || creatingUser} onClick={() => void create()}><BusyLabel busy={creatingUser} label="กำลังบันทึก…">บันทึกบัญชี</BusyLabel></button></div>
+        <div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={creatingUser} onClick={() => setShowCreate(false)}>ยกเลิก</button>{existingAccount ? <button className="btn btn-primary" aria-busy={creatingUser} disabled={creatingUser} onClick={() => void grantToExisting()}><BusyLabel busy={creatingUser} label="กำลังบันทึก…">เพิ่มสิทธิ์ผู้ตรวจสอบ</BusyLabel></button> : <button className="btn btn-primary" aria-busy={creatingUser} disabled={!employeeId || username.trim().length < 3 || temporaryPassword.length < 8 || creatingUser} onClick={() => void create()}><BusyLabel busy={creatingUser} label="กำลังบันทึก…">บันทึกบัญชี</BusyLabel></button>}</div>
       </div></Modal>}
       {showInvite && <Modal title="สร้างคำเชิญเข้าใช้" onClose={() => !creatingInvite && setShowInvite(false)}><div className="flex flex-col gap-4"><div style={{ color: 'var(--text-secondary)', fontSize: 13 }}>ผู้รับคำเชิญจะกรอกข้อมูลพนักงานและสร้างบัญชีเอง จากนั้นรอให้แอดมินอนุมัติ ลิงก์แต่ละรายการใช้สมัครได้หนึ่งครั้ง</div><FormField label="อีเมลผู้รับ (ไม่บังคับ)"><input className="inp" type="email" value={inviteEmail} onChange={e => { setInviteEmail(e.target.value); if (e.target.value.trim()) setInviteQuantity('1') }} placeholder="เว้นว่างเพื่อสร้างลิงก์สำหรับหลายคน" /></FormField><FormField label="สิทธิ์การใช้งาน" required><select className="inp" value={inviteRole} onChange={e => setInviteRole(e.target.value as Role)}><option value="hr">พนักงานฝ่ายธุรการ</option><option value="director">ผู้บริหาร</option><option value="admin">แอดมิน</option></select></FormField><FormField label="จำนวนผู้ใช้งานที่ต้องการสมัคร" required><input className="inp" type="number" min={1} max={100} step={1} value={inviteQuantity} disabled={Boolean(inviteEmail.trim())} onChange={e => setInviteQuantity(e.target.value)} /></FormField>{inviteUrls.length > 0 && <div style={{ background: '#F4F0FF', borderRadius: 10, padding: 12, fontSize: 12 }}><div className="flex items-center justify-between gap-2" style={{ marginBottom: 8 }}><strong>ลิงก์คำเชิญ {inviteUrls.length} รายการ (ใช้ได้ 14 วัน)</strong><button className="btn btn-ghost btn-xs" onClick={() => navigator.clipboard.writeText(inviteUrls.join('\n'))}>คัดลอกทั้งหมด</button></div><div style={{ maxHeight: 220, overflowY: 'auto', display: 'grid', gap: 8 }}>{inviteUrls.map((url, index) => <div key={url} style={{ background: 'white', borderRadius: 8, padding: '8px 10px', wordBreak: 'break-all' }}><strong>ลิงก์ที่ {index + 1}</strong><br />{url}<br /><button className="btn btn-ghost btn-xs" style={{ marginTop: 5 }} onClick={() => navigator.clipboard.writeText(url)}>คัดลอก</button></div>)}</div></div>}<div className="flex justify-end gap-3"><button className="btn btn-secondary" disabled={creatingInvite} onClick={() => setShowInvite(false)}>ปิด</button><button className="btn btn-primary" aria-busy={creatingInvite} disabled={creatingInvite || !inviteQuantity} onClick={() => void createInvite()}><BusyLabel busy={creatingInvite} label="กำลังสร้าง…">สร้างลิงก์คำเชิญ</BusyLabel></button></div></div></Modal>}
     </div>
@@ -5745,6 +5783,7 @@ export default function App() {
   const [accountUsername, setAccountUsername] = useState('')
   const [currentUserId, setCurrentUserId] = useState<number | null>(null)
   const [canApprovePayroll, setCanApprovePayroll] = useState(false)
+  const [canReview, setCanReview] = useState(false)
   const [userDepartment, setUserDepartment] = useState<string | null>(null)
   const [profileMenuOpen, setProfileMenuOpen] = useState(false)
   const [announcementOpenSignal, setAnnouncementOpenSignal] = useState(0)
@@ -5772,6 +5811,9 @@ export default function App() {
   useEffect(() => {
     const onBack = (event: PopStateEvent) => {
       const next = (event.state?.payflowPage || 'dashboard') as Page
+      if (event.state?.periodId !== undefined) setActivePeriodId(event.state.periodId)
+      if (event.state?.deptId !== undefined) setActiveDeptId(event.state.deptId)
+      if (event.state?.empId !== undefined) setEditEmpId(event.state.empId)
       pageRef.current = next
       setPageState(next)
     }
@@ -5793,6 +5835,7 @@ export default function App() {
         setRole(user.role as Role)
         setUserDepartment(user.department_name)
         setCanApprovePayroll(user.role === 'director' || (user.role === 'admin' && user.can_approve_payroll))
+        setCanReview(user.role === 'reviewer' || Boolean(user.can_review_payroll))
         setMustChangePassword(Boolean(user.must_change_password))
         setLoggedIn(true)
         const restored = (window.history.state?.payflowPage || 'dashboard') as Page
@@ -5812,11 +5855,24 @@ export default function App() {
     return () => { cancelled = true; window.clearTimeout(retryTimer) }
   }, [])
   const [periods, setPeriods] = useState<PayrollPeriod[]>([])
-  const [activePeriodId, setActivePeriodId] = useState<string>('')
-  const [activeDeptId, setActiveDeptId] = useState<string>('')
+  const [activePeriodId, setActivePeriodId] = useState<string>(() => window.history.state?.periodId ?? '')
+  const [activeDeptId, setActiveDeptId] = useState<string>(() => window.history.state?.deptId ?? '')
   const periodsRef = useRef(periods)
   periodsRef.current = periods
-  const [editEmpId, setEditEmpId] = useState<number | null>(null)
+  const [editEmpId, setEditEmpId] = useState<number | null>(() => window.history.state?.empId ?? null)
+  useEffect(() => {
+    if (!loggedIn) return
+    window.history.replaceState({ payflowPage: page, periodId: activePeriodId, deptId: activeDeptId, empId: editEmpId }, '')
+  }, [loggedIn, page, activePeriodId, activeDeptId, editEmpId])
+  // History can hold pages of whoever used this tab before; never show one this account cannot use.
+  useEffect(() => {
+    if (!loggedIn) return
+    const blocked = ((page === 'admin-users' || page === 'admin-logs') && role !== 'admin')
+      || (page === 'director-approvals' && !canApprovePayroll)
+      || (page === 'reviewer-approvals' && !canReview)
+      || (page as string) === 'login'
+    if (blocked) { pageRef.current = 'dashboard'; setPageState('dashboard') }
+  }, [loggedIn, page, role, canApprovePayroll, canReview])
   const [toast, setToast] = useState<{ msg: string; type?: 'success' | 'error' | 'info'; key: number } | null>(null)
   const toastKey = useRef(0)
   const payrollSyncVersionRef = useRef<string | null>(null)
@@ -6088,10 +6144,11 @@ export default function App() {
   }, [loggedIn, checkSystemUpdateAnnouncements])
 
   const handleLogin = (user: AuthUser) => {
+    setCanReview(user.role === 'reviewer' || Boolean(user.can_review_payroll))
     setLoginNotice(''); setCurrentUserId(user.id); setUserName(user.full_name || user.username); setAccountUsername(user.username); setRole(user.role as Role); setUserDepartment(user.department_name); setCanApprovePayroll(user.role === 'director' || (user.role === 'admin' && user.can_approve_payroll)); setMustChangePassword(Boolean(user.must_change_password)); setLoggedIn(true); pageRef.current = 'dashboard'; window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname); setPageState('dashboard')
   }
 
-  const handleLogout = () => { void logoutCurrentSession(); clearAccessToken(); setProfileMenuOpen(false); setCurrentUserId(null); setCanApprovePayroll(false); setLoggedIn(false); pageRef.current = 'dashboard'; window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname); setPageState('dashboard') }
+  const handleLogout = () => { void logoutCurrentSession(); clearAccessToken(); setProfileMenuOpen(false); setCurrentUserId(null); setCanApprovePayroll(false); setCanReview(false); setLoggedIn(false); pageRef.current = 'dashboard'; window.history.replaceState({ payflowPage: 'dashboard' }, '', window.location.pathname); setPageState('dashboard') }
 
   const openSessions = async () => {
     setProfileMenuOpen(false); setShowSessions(true); setSessionsLoading(true)
@@ -6202,7 +6259,7 @@ export default function App() {
   const backTarget: Partial<Record<Page, Page>> = {
     'period-detail': 'periods',
     'dept-table': role === 'hr' ? 'periods' : 'period-detail',
-    'director-detail': role === 'reviewer' ? 'reviewer-approvals' : 'director-approvals',
+    'director-detail': canReview ? 'reviewer-approvals' : 'director-approvals',
     'employee-form': 'employees',
   }
   const canGoBack = Boolean(backTarget[page])
@@ -6210,7 +6267,7 @@ export default function App() {
   return (
     <div style={{ display: 'flex', minHeight: '100vh' }}>
       <Background />
-      <Sidebar role={role} page={page} setPage={setPage} canApprovePayroll={canApprovePayroll} />
+      <Sidebar role={role} page={page} setPage={setPage} canApprovePayroll={canApprovePayroll} canReview={canReview} />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
         {/* Topbar */}
@@ -6244,7 +6301,7 @@ export default function App() {
         {/* Content */}
         <main style={{ flex: 1, padding: '28px 32px', overflowY: 'auto' }}>
           {page === 'dashboard' && (
-            <Dashboard role={role} userName={userName} userDepartment={userDepartment} periods={visiblePeriods}
+            <Dashboard role={role} canReview={canReview} userName={userName} userDepartment={userDepartment} periods={visiblePeriods}
               employees={visibleEmployees} departments={visibleDepartments} setPage={setPage}
               setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} showToast={showToast} announcementOpenSignal={announcementOpenSignal} onAnnouncementOpenConsumed={() => setAnnouncementOpenSignal(0)} />
           )}
@@ -6252,7 +6309,7 @@ export default function App() {
             <PeriodsPage periods={visiblePeriods} departments={visibleDepartments} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} role={role} userDepartment={userDepartment} reloadPayroll={loadEmployeeData} error={payrollError} showToast={showToast} />
           )}
           {page === 'period-detail' && activePeriod && (
-            <PeriodDetail period={activePeriod} setPage={setPage} setActiveDeptId={setActiveDeptId} role={role} />
+            <PeriodDetail period={activePeriod} setPage={setPage} setActiveDeptId={setActiveDeptId} role={role} canReview={canReview} />
           )}
           {page === 'dept-table' && activePeriod && activeDept && (
             <DeptPayrollTable key={activeDept.databaseId ?? activeDept.id} period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast}
@@ -6261,11 +6318,11 @@ export default function App() {
           {page === 'director-approvals' && (
             <DirectorApprovals periods={visiblePeriods} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} />
           )}
-          {page === 'reviewer-approvals' && role === 'reviewer' && (
+          {page === 'reviewer-approvals' && canReview && (
             <DirectorApprovals reviewer periods={visiblePeriods} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} />
           )}
           {page === 'director-detail' && activePeriod && activeDept && (
-            <DirectorDetail period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast} reloadPayroll={loadEmployeeData} payItemTypes={payItemTypes} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} canManagePayroll={role === 'admin' || role === 'hr'} reviewer={role === 'reviewer'} />
+            <DirectorDetail period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast} reloadPayroll={loadEmployeeData} payItemTypes={payItemTypes} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} canManagePayroll={role === 'admin' || role === 'hr'} reviewer={canReview && activeDept.status === 'review_pending'} />
           )}
           {page === 'employees' && (
             <EmployeesPage

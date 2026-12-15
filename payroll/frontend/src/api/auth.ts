@@ -8,6 +8,7 @@ export interface AuthUser {
   email: string | null
   role: string
   can_approve_payroll: boolean
+  can_review_payroll?: boolean
   must_change_password: boolean
   department_id: number | null
   department_name: string | null

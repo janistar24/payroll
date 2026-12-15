@@ -81,6 +81,7 @@ class AuthService:
                 users.email,
                 roles.code AS role,
                 users.can_approve_payroll,
+                users.can_review_payroll,
                 users.must_change_password,
                 employees.department_id,
                 departments.name AS department_name
@@ -213,6 +214,7 @@ class AuthService:
                 users.email,
                 roles.code AS role,
                 users.can_approve_payroll,
+                users.can_review_payroll,
                 users.must_change_password,
                 employees.department_id,
                 departments.name AS department_name
@@ -271,25 +273,22 @@ class AuthService:
             if role is None:
                 raise ValueError("ไม่พบสิทธิ์ผู้ใช้งาน")
             if role_code == "reviewer":
-                cursor.execute("SELECT id FROM public.roles WHERE code = 'reviewer' FOR UPDATE")
-                cursor.execute("SELECT 1 FROM public.users WHERE role_id = %s AND is_active = TRUE", (role[0],))
-                if cursor.fetchone() is not None:
-                    raise ValueError("มีบัญชีผู้ตรวจสอบอยู่แล้ว")
+                self._ensure_no_other_reviewer(cursor)
             cursor.execute("SELECT id FROM public.users WHERE employee_id = %s", (employee_id,))
             if cursor.fetchone() is not None:
                 raise ValueError("พนักงานคนนี้มีบัญชีผู้ใช้งานแล้ว")
             full_name = f"{employee[1] or ''}{employee[2]} {employee[3]}".strip()
             cursor.execute(
-                """INSERT INTO public.users (username, password_hash, full_name, email, role_id, employee_id, is_active, can_approve_payroll, must_change_password, created_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, TRUE, NOW()) RETURNING id""",
-                (username, password_hash, full_name, employee[4], role[0], employee_id, bool(can_approve_payroll and role_code == "admin")),
+                """INSERT INTO public.users (username, password_hash, full_name, email, role_id, employee_id, is_active, can_approve_payroll, can_review_payroll, must_change_password, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, TRUE, %s, %s, TRUE, NOW()) RETURNING id""",
+                (username, password_hash, full_name, employee[4], role[0], employee_id, bool(can_approve_payroll and role_code == "admin"), role_code == "reviewer"),
             )
             return cursor.fetchone()[0]
 
     def update_payroll_approval_permission(self, user_id, enabled):
         with self.db.transaction() as cursor:
             cursor.execute(
-                """SELECT roles.code
+                """SELECT roles.code, users.can_review_payroll
                    FROM public.users users
                    JOIN public.roles roles ON roles.id = users.role_id
                    WHERE users.id = %s
@@ -299,6 +298,8 @@ class AuthService:
             record = cursor.fetchone()
             if record is None:
                 raise ValueError("ไม่พบบัญชีผู้ใช้")
+            if enabled and record[1]:
+                raise ValueError("ผู้ตรวจสอบรับสิทธิ์อนุมัติเงินเดือนด้วยไม่ได้")
             if enabled and record[0] != "admin":
                 raise ValueError("กำหนดสิทธิ์อนุมัติเพิ่มเติมได้เฉพาะบัญชีแอดมิน")
             cursor.execute(
@@ -306,21 +307,50 @@ class AuthService:
                 (bool(enabled), user_id),
             )
 
+    @staticmethod
+    def _ensure_no_other_reviewer(cursor, user_id=0):
+        """Exactly one active account may review. Locking the role row serialises changes."""
+        cursor.execute("SELECT id FROM public.roles WHERE code = 'reviewer' FOR UPDATE")
+        cursor.execute("SELECT 1 FROM public.users WHERE can_review_payroll = TRUE AND is_active = TRUE AND id <> %s", (user_id,))
+        if cursor.fetchone() is not None:
+            raise ValueError("มีบัญชีผู้ตรวจสอบอยู่แล้ว")
+
     def assign_reviewer(self, user_id):
-        """Promote an existing employee-linked account without duplicating the employee."""
+        """Add the review right to an existing account; its role and login stay as they are."""
         with self.db.transaction() as cursor:
-            cursor.execute("SELECT id FROM public.roles WHERE code = 'reviewer' FOR UPDATE")
-            reviewer_role = cursor.fetchone()
-            if reviewer_role is None:
-                raise ValueError("ฐานข้อมูลยังไม่มีสิทธิ์ผู้ตรวจสอบ")
-            cursor.execute("SELECT id, employee_id FROM public.users WHERE id = %s FOR UPDATE", (user_id,))
+            cursor.execute(
+                """SELECT users.id, users.employee_id, roles.code, users.can_approve_payroll
+                   FROM public.users users
+                   JOIN public.roles roles ON roles.id = users.role_id
+                   WHERE users.id = %s
+                   FOR UPDATE OF users""",
+                (user_id,),
+            )
             target = cursor.fetchone()
             if target is None or target[1] is None:
                 raise ValueError("ต้องเลือกบัญชีที่เชื่อมกับข้อมูลพนักงาน")
-            cursor.execute("SELECT id FROM public.users WHERE role_id = %s AND is_active = TRUE AND id <> %s", (reviewer_role[0], user_id))
-            if cursor.fetchone() is not None:
-                raise ValueError("มีบัญชีผู้ตรวจสอบอยู่แล้ว")
-            cursor.execute("UPDATE public.users SET role_id = %s, can_approve_payroll = FALSE WHERE id = %s", (reviewer_role[0], user_id))
+            if target[2] == "director" or target[3]:
+                raise ValueError("บัญชีที่มีสิทธิ์อนุมัติเงินเดือนเป็นผู้ตรวจสอบไม่ได้")
+            self._ensure_no_other_reviewer(cursor, user_id)
+            cursor.execute("UPDATE public.users SET can_review_payroll = TRUE WHERE id = %s", (user_id,))
+            cursor.execute("UPDATE public.user_sessions SET revoked_at = NOW() WHERE user_id = %s", (user_id,))
+
+    def revoke_reviewer(self, user_id):
+        with self.db.transaction() as cursor:
+            cursor.execute(
+                """SELECT roles.code
+                   FROM public.users users
+                   JOIN public.roles roles ON roles.id = users.role_id
+                   WHERE users.id = %s
+                   FOR UPDATE OF users""",
+                (user_id,),
+            )
+            record = cursor.fetchone()
+            if record is None:
+                raise ValueError("ไม่พบบัญชีผู้ใช้")
+            if record[0] == "reviewer":
+                raise ValueError("บัญชีนี้เป็นบัญชีผู้ตรวจสอบโดยเฉพาะ หากต้องการเปลี่ยนคน ให้ปิดการใช้งานบัญชีนี้")
+            cursor.execute("UPDATE public.users SET can_review_payroll = FALSE WHERE id = %s", (user_id,))
             cursor.execute("UPDATE public.user_sessions SET revoked_at = NOW() WHERE user_id = %s", (user_id,))
 
     def reset_password(self, user_id, temporary_password):
@@ -376,6 +406,10 @@ class AuthService:
 
     def activate_user(self, user_id):
         with self.db.transaction() as cursor:
+            cursor.execute("SELECT can_review_payroll FROM public.users WHERE id = %s", (user_id,))
+            account = cursor.fetchone()
+            if account and account[0]:
+                self._ensure_no_other_reviewer(cursor, user_id)
             cursor.execute("UPDATE public.users SET is_active = TRUE WHERE id = %s RETURNING username", (user_id,))
             record = cursor.fetchone()
             if record is None:
@@ -388,6 +422,8 @@ class AuthService:
             record = cursor.fetchone()
             if record is None or not bcrypt.checkpw(current_password.encode("utf-8"), record[0].encode("utf-8")):
                 raise ValueError("รหัสผ่านปัจจุบันไม่ถูกต้อง")
+            if new_password == current_password:
+                raise ValueError("รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านปัจจุบัน")
             password_hash = bcrypt.hashpw(new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
             cursor.execute("UPDATE public.users SET password_hash = %s, must_change_password = FALSE WHERE id = %s", (password_hash, user_id))
 

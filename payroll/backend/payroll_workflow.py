@@ -684,7 +684,7 @@ class PayrollWorkflow:
             if action == "submit":
                 if current_status not in {"DRAFT", "REJECTED"}:
                     raise ValueError("รายการนี้ไม่สามารถส่งอนุมัติได้")
-                cursor.execute("SELECT 1 FROM public.users users JOIN public.roles roles ON roles.id = users.role_id WHERE roles.code = 'reviewer' AND users.is_active = TRUE LIMIT 1")
+                cursor.execute("SELECT 1 FROM public.users users JOIN public.roles roles ON roles.id = users.role_id WHERE (roles.code = 'reviewer' OR users.can_review_payroll = TRUE) AND users.is_active = TRUE LIMIT 1")
                 if cursor.fetchone() is None:
                     raise ValueError("ยังไม่มีผู้ตรวจสอบที่เปิดใช้งาน กรุณาให้แอดมินกำหนดผู้ตรวจสอบก่อน")
                 cursor.execute("UPDATE public.payroll_department_batches SET status = 'SUBMITTED', review_state = 'PENDING_REVIEW', reviewed_by_id = NULL, reviewed_at = NULL, submitted_by_id = %s, submitted_at = NOW(), reject_reason = NULL WHERE id = %s", (user_id, batch_id))

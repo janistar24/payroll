@@ -203,12 +203,17 @@ def warm_database_connections():
             """SELECT COUNT(*) FROM information_schema.columns
                WHERE table_schema = 'public' AND
                  ((table_name = 'users' AND column_name = 'must_change_password') OR
-                  (table_name = 'payroll_department_batches' AND column_name = 'review_state'))"""
+                  (table_name = 'payroll_department_batches' AND column_name IN
+                   ('review_state', 'reviewed_by_id', 'reviewed_at')))"""
         )
-        if reviewer_columns[0][0] != 2:
-            statements = (Path(__file__).parent / 'migrations' / '029_payroll_reviewer.sql').read_text(encoding='utf-8').split(';')
+        reviewer_role, _ = db.fetch("SELECT EXISTS (SELECT 1 FROM public.roles WHERE code = 'reviewer')")
+        if reviewer_columns[0][0] != 4 or not reviewer_role[0][0]:
+            migration_sql = (Path(__file__).parent / 'migrations' / '029_payroll_reviewer.sql').read_text(encoding='utf-8')
+            # This migration has single-line SQL comments. Remove them before
+            # splitting statements: a comment may itself contain a semicolon.
+            migration_sql = '\n'.join(line.split('--', 1)[0] for line in migration_sql.splitlines())
             with db.transaction() as cursor:
-                for statement in statements:
+                for statement in migration_sql.split(';'):
                     if statement.strip():
                         cursor.execute(statement)
         validate_required_schema(db)

@@ -223,4 +223,35 @@ def test_startup_adds_the_review_right_to_an_existing_database(monkeypatch):
     statements = cursor.executed
     assert statements[0].startswith("ALTER TABLE public.users ADD COLUMN IF NOT EXISTS can_review_payroll")
     assert any("CREATE UNIQUE INDEX IF NOT EXISTS" in s for s in statements)
-    assert "payroll_department_batches" not in cursor.sql()
+    assert "ALTER TABLE public.payroll_department_batches" not in cursor.sql()
+
+
+def test_batches_submitted_before_the_reviewer_step_go_back_to_the_reviewer():
+    import sqlite3
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS public")
+    db.execute("CREATE TABLE public.payroll_department_batches (id INTEGER, status TEXT, review_state TEXT, reviewed_at TEXT, is_current BOOLEAN)")
+    db.executemany("INSERT INTO public.payroll_department_batches VALUES (?,?,?,?,?)", [
+        (1, "SUBMITTED", "REVIEWED", None, True),          # sent before the update
+        (2, "SUBMITTED", "REVIEWED", "2026-12-15", True),  # really checked by the reviewer
+        (3, "APPROVED", "REVIEWED", None, True),
+        (4, "DRAFT", "NOT_REQUIRED", None, True),
+        (5, "SUBMITTED", "REVIEWED", None, False),         # an old version
+    ])
+    sql = (Path(main.__file__).parent / "migrations" / "031_requeue_unreviewed_batches.sql").read_text(encoding="utf-8")
+    for _ in range(2):
+        db.executescript(sql)
+    states = dict(db.execute("SELECT id, review_state FROM public.payroll_department_batches"))
+    assert states == {1: "PENDING_REVIEW", 2: "REVIEWED", 3: "REVIEWED", 4: "NOT_REQUIRED", 5: "REVIEWED"}
+
+
+def test_startup_requeues_unreviewed_batches_on_an_up_to_date_database(monkeypatch):
+    cursor = Cursor()
+    monkeypatch.setattr(main.db, "warm_pool", lambda: None)
+    monkeypatch.setattr(main.db, "fetch", lambda sql, params=None: (
+        [(1,)] if "can_review_payroll" in sql else [(4,)] if "COUNT(*)" in sql else [(True,)], ["value"]))
+    monkeypatch.setattr(main.db, "transaction", DB(cursor).transaction)
+    monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
+    monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
+    main.warm_database_connections()
+    assert len(cursor.executed) == 1 and "SET review_state = 'PENDING_REVIEW'" in cursor.executed[0]

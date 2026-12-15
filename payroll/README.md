@@ -54,4 +54,4 @@ PostgreSQL connection values into `backend/.env` and set `VITE_API_URL` in
 (คอลัมน์ `can_review_payroll` เพิ่มโดย migration `030_payroll_review_right.sql`
 ซึ่ง backend ใช้ให้เองเมื่อเริ่มงานเช่นเดียวกับ `029`)
 รอบที่ส่งใหม่มีลำดับ `แบบร่าง → รอผู้ตรวจสอบ → รอผู้บริหารอนุมัติ → อนุมัติแล้ว`
-รอบที่รออนุมัติก่อนอัปเดตยังอยู่ในคิวผู้บริหารตามเดิม
+รายการที่ส่งก่อนมีขั้นผู้ตรวจสอบและยังไม่อนุมัติ จะถูกย้ายกลับไปรอผู้ตรวจสอบ (migration `031_requeue_unreviewed_batches.sql`)

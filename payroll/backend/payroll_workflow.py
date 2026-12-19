@@ -62,11 +62,21 @@ class PayrollWorkflow:
                 period_id = cursor.fetchone()[0]
             cursor.execute(
                 """
-                INSERT INTO public.payroll_department_batches (payroll_period_id, department_id, status, created_at)
-                VALUES (%s, %s, 'DRAFT', NOW())
+                INSERT INTO public.payroll_department_batches (
+                    payroll_period_id, department_id, status, created_at, visible_pay_item_codes
+                )
+                SELECT %s, %s, 'DRAFT', NOW(), (
+                    SELECT prev.visible_pay_item_codes
+                    FROM public.payroll_department_batches prev
+                    JOIN public.payroll_periods prev_period ON prev_period.id = prev.payroll_period_id
+                    JOIN public.payroll_periods this_period ON this_period.id = %s
+                    WHERE prev.department_id = %s AND prev.is_current = TRUE
+                      AND (prev_period.year, prev_period.month) < (this_period.year, this_period.month)
+                    ORDER BY prev_period.year DESC, prev_period.month DESC LIMIT 1
+                )
                 RETURNING id
                 """,
-                (period_id, department_id),
+                (period_id, department_id, period_id, department_id),
             )
             return {"period_id": period_id, "batch_id": cursor.fetchone()[0], "existing": False}
 

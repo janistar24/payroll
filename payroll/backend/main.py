@@ -227,6 +227,7 @@ def warm_database_connections():
         if not review_right_column[0][0]:
             _apply_migration('030_payroll_review_right.sql')
         _apply_migration('031_requeue_unreviewed_batches.sql')
+        _apply_migration('032_backfill_visible_pay_item_codes.sql')
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:

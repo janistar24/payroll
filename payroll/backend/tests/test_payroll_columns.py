@@ -94,3 +94,40 @@ def test_new_batch_copies_previous_period_columns():
     assert "visible_pay_item_codes" in insert
     assert "prev.department_id" in insert and "prev.is_current = TRUE" in insert
     assert "ORDER BY prev_period.year DESC, prev_period.month DESC LIMIT 1" in insert
+
+
+def _migration_032():
+    from pathlib import Path
+    import main
+    return (Path(main.__file__).parent / "migrations" / "032_backfill_visible_pay_item_codes.sql").read_text(encoding="utf-8")
+
+
+def test_migration_032_only_fills_null_lists_and_never_touches_amounts():
+    # The statement is PostgreSQL-only (unnest, jsonb), so it is checked as text, not run on sqlite.
+    sql = " ".join(_migration_032().split())
+    assert sql.count("UPDATE ") == 1
+    assert "SET visible_pay_item_codes" in sql and "WHERE batch.visible_pay_item_codes IS NULL" in sql
+    for forbidden in ("net_pay", "total_earnings", "total_deductions", "DELETE", "payroll_item_lines SET", "UPDATE public.payroll_item"):
+        assert forbidden not in sql
+    for code in STANDARD_PAY_ITEM_CODES:
+        assert f"'{code}'" in sql
+
+
+def test_migration_032_survives_the_startup_statement_splitter():
+    import re
+    body = "\n".join(line.split("--", 1)[0] for line in _migration_032().splitlines())
+    assert [s for s in body.split(";") if s.strip()] and len([s for s in body.split(";") if s.strip()]) == 1
+    assert not re.search(r"'[^']*;[^']*'", body)
+
+
+def test_startup_applies_migration_032(monkeypatch):
+    import main
+    applied = []
+    monkeypatch.setattr(main, "_apply_migration", lambda name: applied.append(name))
+    monkeypatch.setattr(main.db, "warm_pool", lambda: None)
+    monkeypatch.setattr(main.db, "fetch", lambda sql, params=None: (
+        [(1,)] if "can_review_payroll" in sql else [(4,)] if "COUNT(*)" in sql else [(True,)], ["value"]))
+    monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
+    monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
+    main.warm_database_connections()
+    assert applied[-1] == "032_backfill_visible_pay_item_codes.sql"

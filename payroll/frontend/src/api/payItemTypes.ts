@@ -50,3 +50,34 @@ export async function savePayrollBatchColumns(batchId: number, codes: string[]):
   }
   return (await response.json()).data.codes as string[]
 }
+
+export type MergePreview = {
+  source: { id: number; code: string; name: string }
+  target: { id: number; code: string; name: string }
+  lines: number
+  employees: number
+  total_amount: string
+  collisions: number
+  departments: { name: string; status: string; batches: number }[]
+}
+
+export type MergeResult = Pick<MergePreview, 'source' | 'target'> & { moved: number; collisions: number }
+
+async function postMerge<T>(path: string, sourceId: number, targetId: number, fallback: string): Promise<T> {
+  const response = await idempotentFetch(`${API_URL}/pay_item_types/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authorizationHeaders() },
+    body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
+  }, `POST:/pay_item_types/${path}:${sourceId}:${targetId}`)
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new Error(typeof body?.detail === 'string' ? body.detail : body?.detail?.message ?? fallback)
+  }
+  return (await response.json()).data as T
+}
+
+export const previewMergePayItemTypes = (sourceId: number, targetId: number) =>
+  postMerge<MergePreview>('merge/preview', sourceId, targetId, 'ดูตัวอย่างการรวมรายการไม่สำเร็จ')
+
+export const mergePayItemTypes = (sourceId: number, targetId: number) =>
+  postMerge<MergeResult>('merge', sourceId, targetId, 'รวมรายการไม่สำเร็จ')

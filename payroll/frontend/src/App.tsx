@@ -20,7 +20,7 @@ import { checkCurrentSession, clearAccessToken, getAccessToken, getCurrentUser, 
 import { activateSystemUser, approveAccessRequest, assignReviewer, changeMyPassword, changeMyUsername, createSystemUser, createUserInvite, deactivateSystemUser, deleteSystemUser, getAccessRequests, getUsers, rejectAccessRequest, resetSystemUserPassword, revokeReviewer, updatePayrollApprovalPermission, type AccessRequest, type SystemUser } from './api/users'
 import { getInvite, submitInvite, type InviteData } from './api/invites'
 import { createPayrollPeriod, createPayrollRevision, deletePayrollPeriod, getPayrollBatchHistory, getPayrollBatchVersion, getPayrollChangeNotes, getPayrollSyncVersion, getPayslipPdf, payrollBatchAction, restorePayrollBatchVersion, savePayrollBatchItems, sendPayslipEmail, type PayrollBatchRecord, type PayrollChangeNote, type PayrollPeriodRecord } from './api/payroll'
-import { createPayItemType, renamePayItemType, savePayrollBatchColumns, type PayItemType } from './api/payItemTypes'
+import { createPayItemType, mergePayItemTypes, previewMergePayItemTypes, renamePayItemType, savePayrollBatchColumns, type MergePreview, type PayItemType } from './api/payItemTypes'
 import { closeAnnouncement, createAnnouncement, getAnnouncementSnapshot, getAnnouncements, getSystemReleaseId, getSystemReleaseSnapshot, type SystemAnnouncement } from './api/announcements'
 import { exportAuditLogsCsv, getAuditLogs, type AuditLogFilters, type AuditLogRow } from './api/auditLogs'
 
@@ -2138,11 +2138,11 @@ const inclusiveCalendarDays = (startDate: string, endDate: string) => {
   return Math.floor((end - start) / 86_400_000) + 1
 }
 
-function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databaseEmployees, departments, positions, payItemTypes, setPayItemTypes, reloadPayroll, payrollReferenceReady, canApprovePayroll, currentUserId, currentUserName }: {
+function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databaseEmployees, departments, positions, payItemTypes, setPayItemTypes, reloadPayroll, payrollReferenceReady, canApprovePayroll, currentUserId, currentUserName, canMergePayItemTypes = false }: {
   period: PayrollPeriod; dept: DeptPayroll; setPeriods: React.Dispatch<React.SetStateAction<PayrollPeriod[]>>;
   setPage: (p: Page) => void; showToast: (msg: string, t?: 'success' | 'error') => void;
   databaseEmployees: DatabaseEmployee[]; departments: Department[]; positions: Position[]; payItemTypes: PayItemType[];
-  setPayItemTypes: React.Dispatch<React.SetStateAction<PayItemType[]>>; reloadPayroll: () => Promise<void>; payrollReferenceReady: boolean; canApprovePayroll: boolean; currentUserId: number | null; currentUserName: string;
+  setPayItemTypes: React.Dispatch<React.SetStateAction<PayItemType[]>>; reloadPayroll: () => Promise<void>; payrollReferenceReady: boolean; canApprovePayroll: boolean; currentUserId: number | null; currentUserName: string; canMergePayItemTypes?: boolean;
 }) {
   // Combine the payroll snapshot with the live employee directory.  A staff member
   // added after this payroll period was first loaded must be available immediately.
@@ -2202,6 +2202,11 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const [selectedPayItemCodes, setSelectedPayItemCodes] = useState<string[]>(() => dept.visiblePayItemCodes ?? [...STANDARD_PAY_ITEM_CODES])
   const [draftPayItemCodes, setDraftPayItemCodes] = useState<string[]>(selectedPayItemCodes)
   const [savingColumns, setSavingColumns] = useState(false)
+  const [mergeOpen, setMergeOpen] = useState(false)
+  const [mergeSourceId, setMergeSourceId] = useState('')
+  const [mergeTargetId, setMergeTargetId] = useState('')
+  const [mergePreview, setMergePreview] = useState<MergePreview | null>(null)
+  const [mergeBusy, setMergeBusy] = useState(false)
   const [hideColumnConfirm, setHideColumnConfirm] = useState<{ item: PayItemType; people: number; total: number } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -2608,6 +2613,30 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       showToast(error instanceof Error ? error.message : 'เพิ่มประเภทรายการเงินเดือนไม่สำเร็จ', 'error')
     } finally {
       setCreatingItemType(false)
+    }
+  }
+
+  const mergeSource = payItemTypes.find(item => String(item.id) === mergeSourceId)
+  const mergeTargetChoices = payItemTypes.filter(item => item.is_active && mergeSource && item.category === mergeSource.category && item.id !== mergeSource.id)
+
+  const showMergePreview = async () => {
+    if (!mergeSourceId || !mergeTargetId) return
+    setMergeBusy(true)
+    try { setMergePreview(await previewMergePayItemTypes(Number(mergeSourceId), Number(mergeTargetId))) }
+    catch (error) { showToast(error instanceof Error ? error.message : 'ดูตัวอย่างไม่สำเร็จ', 'error') }
+    finally { setMergeBusy(false) }
+  }
+
+  const confirmMerge = async () => {
+    if (!mergePreview) return
+    setMergeBusy(true)
+    try {
+      await mergePayItemTypes(mergePreview.source.id, mergePreview.target.id)
+      showToast('รวมรายการแล้ว กำลังโหลดข้อมูลใหม่', 'success')
+      window.setTimeout(() => window.location.reload(), 900)
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'รวมรายการไม่สำเร็จ', 'error')
+      setMergeBusy(false)
     }
   }
 
@@ -3452,8 +3481,30 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
               </div>
             </div>
             <div className="flex justify-between items-center gap-3">
-              <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>แสดงในตาราง {draftPayItemCodes.filter(code => allActivePayItemCodes.includes(code)).length} คอลัมน์</span>
+              <div className="flex items-center gap-3"><span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>แสดงในตาราง {draftPayItemCodes.filter(code => allActivePayItemCodes.includes(code)).length} คอลัมน์</span>
+              {canMergePayItemTypes && <button type="button" className="btn btn-secondary btn-sm" disabled={dirty || creatingItemType || savingColumns} title={dirty ? 'บันทึกการแก้ไขในตารางก่อน' : undefined} onClick={() => { setMergePreview(null); setMergeSourceId(''); setMergeTargetId(''); setMergeOpen(true) }}>รวมรายการซ้ำ</button>}</div>
               <div className="flex gap-3"><button className="btn btn-secondary" disabled={creatingItemType || savingColumns} onClick={() => setShowAddItemModal(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={savingColumns} disabled={creatingItemType || savingColumns} onClick={() => void finishEditingPayItemColumns()}><BusyLabel busy={savingColumns} label="กำลังบันทึก…">เสร็จสิ้น</BusyLabel></button></div>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {mergeOpen && (
+        <Modal title="รวมรายการซ้ำ" onClose={() => !mergeBusy && setMergeOpen(false)}>
+          <div className="flex flex-col gap-4">
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.65 }}>ย้ายยอดเงินทั้งหมดของรายการที่กรอกผิดไปยังรายการที่ถูกต้อง ใช้กับทุกฝ่ายและทุกรอบ รวมได้เฉพาะรายการรับกับรายการรับ หรือรายการหักกับรายการหัก</div>
+            <FormField label="รายการที่กรอกผิด (ย้ายออก)" required><AppSelect className="inp" style={{ height: 42 }} value={mergeSourceId} disabled={mergeBusy} onChange={event => { setMergeSourceId(event.target.value); setMergeTargetId(''); setMergePreview(null) }}><option value="">เลือกรายการ</option>{payItemTypes.filter(item => item.is_active).map(item => <option key={item.id} value={item.id}>{item.name} ({item.category === 'EARNING' ? 'รับ' : 'หัก'})</option>)}</AppSelect></FormField>
+            <FormField label="รายการที่ถูกต้อง (ย้ายเข้า)" required><AppSelect className="inp" style={{ height: 42 }} value={mergeTargetId} disabled={mergeBusy || !mergeSource} onChange={event => { setMergeTargetId(event.target.value); setMergePreview(null) }}><option value="">เลือกรายการ</option>{mergeTargetChoices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</AppSelect></FormField>
+            {mergePreview && <div style={{ background: '#F8F5FF', border: '1px solid #CDBBFF', borderRadius: 10, padding: '13px 15px', fontSize: 13, lineHeight: 1.7 }}>
+              ย้าย <strong>{mergePreview.source.name}</strong> → <strong>{mergePreview.target.name}</strong><br />
+              {mergePreview.employees} คน · {mergePreview.lines} รายการ · รวม {thb(Number(mergePreview.total_amount))} บาท{mergePreview.collisions > 0 && <> · มี {mergePreview.collisions} คนที่มียอดทั้งสองรายการ ระบบจะนำมารวมกัน</>}
+              {mergePreview.departments.length > 0 && <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>{mergePreview.departments.map(entry => <li key={`${entry.name}-${entry.status}`}>{entry.name} · {entry.status} · {entry.batches} ฉบับ</li>)}</ul>}
+            </div>}
+            <div className="flex justify-end gap-3">
+              <button className="btn btn-secondary" disabled={mergeBusy} onClick={() => setMergeOpen(false)}>ยกเลิก</button>
+              {mergePreview
+                ? <button className="btn btn-danger" aria-busy={mergeBusy} disabled={mergeBusy} onClick={() => void confirmMerge()}><BusyLabel busy={mergeBusy} label="กำลังรวม…">ยืนยันรวมรายการ</BusyLabel></button>
+                : <button className="btn btn-primary" aria-busy={mergeBusy} disabled={mergeBusy || !mergeSourceId || !mergeTargetId} onClick={() => void showMergePreview()}><BusyLabel busy={mergeBusy} label="กำลังตรวจ…">ดูตัวอย่าง</BusyLabel></button>}
             </div>
           </div>
         </Modal>
@@ -6349,7 +6400,7 @@ export default function App() {
           )}
           {page === 'dept-table' && activePeriod && activeDept && (
             <DeptPayrollTable key={activeDept.databaseId ?? activeDept.id} period={activePeriod} dept={activeDept} setPeriods={setPeriods} setPage={setPage} showToast={showToast}
-              databaseEmployees={visibleEmployees} departments={departments} positions={positions} payItemTypes={payItemTypes} setPayItemTypes={setPayItemTypes} reloadPayroll={loadEmployeeData} payrollReferenceReady={payrollReferenceReady} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} currentUserName={userName} />
+              databaseEmployees={visibleEmployees} departments={departments} positions={positions} payItemTypes={payItemTypes} setPayItemTypes={setPayItemTypes} reloadPayroll={loadEmployeeData} payrollReferenceReady={payrollReferenceReady} canApprovePayroll={canApprovePayroll} currentUserId={currentUserId} currentUserName={userName} canMergePayItemTypes={role === 'admin'} />
           )}
           {page === 'director-approvals' && (
             <DirectorApprovals periods={visiblePeriods} setPage={setPage} setActivePeriodId={setActivePeriodId} setActiveDeptId={setActiveDeptId} />

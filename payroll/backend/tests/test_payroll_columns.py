@@ -258,6 +258,7 @@ def merge_api(monkeypatch):
     monkeypatch.setattr(main.pay_item_types_service, "merge", lambda s, t: calls.append(("merge", s, t)) or {"moved": 1})
     monkeypatch.setattr(main.pay_item_types_service, "merge_preview", lambda s, t: calls.append(("preview", s, t)) or {"lines": 1})
     monkeypatch.setattr(main.audit_logger, "log", lambda *a, **k: None)
+    monkeypatch.setattr(main.audit_logger, "log_access", lambda *a, **k: None)
 
     def as_user(role):
         main.app.dependency_overrides[get_current_user] = lambda: {"id": 1, "role": role, "username": "u", "full_name": "U"}

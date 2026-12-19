@@ -148,3 +148,20 @@ def test_failed_backfill_does_not_stop_the_server_from_starting(monkeypatch):
     monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
     monkeypatch.setattr(main, "environment", "production")
     main.warm_database_connections()
+
+
+def test_standard_codes_match_the_workflow_module():
+    import payroll_workflow
+    assert set(STANDARD_PAY_ITEM_CODES) == set(payroll_workflow.STANDARD_PAY_ITEM_CODES)
+
+
+def test_saved_totals_and_reports_do_not_depend_on_visible_codes():
+    # Totals are summed from the submitted lines of every code, shown or hidden.
+    # Only the column picker may read or write visible_pay_item_codes.
+    import inspect
+    import main
+    import payroll_workflow
+    save_source = inspect.getsource(payroll_workflow.PayrollWorkflow.save_batch_items)
+    assert "visible_pay_item_codes" not in save_source
+    assert "total_earnings = base_salary + earnings" in save_source
+    assert "visible_pay_item_codes" not in inspect.getsource(main).replace("032_backfill_visible_pay_item_codes.sql", "")

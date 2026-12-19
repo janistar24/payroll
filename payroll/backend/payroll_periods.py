@@ -1,4 +1,17 @@
 from DBHelper import DBHelper
+from pay_item_types import resolve_visible_codes
+
+
+def _resolve_batch_columns(batches):
+    """Replace each batch's stored column list with the list its table must show."""
+    for batch in batches:
+        used = {
+            line["code"]
+            for item in batch.get("payroll_items", [])
+            for line in item["lines"]
+            if line["amount"] not in (None, 0)
+        }
+        batch["visible_pay_item_codes"] = resolve_visible_codes(batch.get("visible_pay_item_codes"), used)
 
 class Payroll_periods:
 
@@ -146,6 +159,7 @@ class Payroll_periods:
             if batch is not None:
                 batch["excluded_employee_codes"].append(exclusion["employee_code"])
 
+        _resolve_batch_columns(batches.values())
         return list(periods.values())
 
     def batch_history(self, batch_id):
@@ -220,6 +234,7 @@ class Payroll_periods:
                     "category": record["pay_item_category"],
                     "amount": record["amount"],
                 })
+        _resolve_batch_columns(batches.values())
         return list(batches.values())
 
     def read(self, payroll_period_id):

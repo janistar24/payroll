@@ -2,6 +2,22 @@ import uuid
 
 from DBHelper import DBHelper
 
+STANDARD_PAY_ITEM_CODES = (
+    "EXTRA_PAY", "POS_ALLOW", "KTB_LOAN", "TAX", "SSF",
+    "FUNERAL_FUND", "KTB_BANK", "SAVINGS_BANK_LOAN",
+)
+
+
+def resolve_visible_codes(stored, line_codes):
+    """Columns a department's table shows.
+
+    A department that never saved a column list gets the standard items only
+    (never every active type, so another department's new column stays hidden).
+    A column that holds a non-zero amount is always shown so no amount hides silently.
+    """
+    base = list(STANDARD_PAY_ITEM_CODES) if stored is None else list(stored)
+    return base + sorted(code for code in set(line_codes) if code not in base)
+
 
 class PayItemTypes:
 

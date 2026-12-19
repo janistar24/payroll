@@ -11,11 +11,15 @@ STANDARD_PAY_ITEM_CODES = (
 def resolve_visible_codes(stored, line_codes):
     """Columns a department's table shows.
 
-    A department that never saved a column list gets the standard items only
-    (never every active type, so another department's new column stays hidden).
-    A column that holds a non-zero amount is always shown so no amount hides silently.
+    A saved list is the department's own choice and is returned as it is, even when a
+    hidden column holds amounts (hiding asks for confirmation and totals still count
+    those amounts). A department that never saved a list gets the standard items plus
+    every item holding a non-zero amount, never every active type, so another
+    department's new column stays hidden.
     """
-    base = list(STANDARD_PAY_ITEM_CODES) if stored is None else list(stored)
+    if stored is not None:
+        return list(stored)
+    base = list(STANDARD_PAY_ITEM_CODES)
     return base + sorted(code for code in set(line_codes) if code not in base)
 
 

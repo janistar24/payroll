@@ -12,8 +12,9 @@ def test_null_list_resolves_to_standard_plus_used_codes():
     assert resolve_visible_codes(None, {"CUSTOM_EARN_A"}) == [*STANDARD_PAY_ITEM_CODES, "CUSTOM_EARN_A"]
 
 
-def test_stored_list_keeps_order_and_appends_used_missing_code():
-    assert resolve_visible_codes(["TAX", "SSF"], {"KTB_BANK"}) == ["TAX", "SSF", "KTB_BANK"]
+def test_saved_list_is_respected_even_when_a_hidden_column_holds_amounts():
+    # The user may hide a column that has amounts (after a confirm); the choice must persist.
+    assert resolve_visible_codes(["TAX", "SSF"], {"KTB_BANK"}) == ["TAX", "SSF"]
 
 
 def test_stored_list_does_not_gain_unused_codes():
@@ -47,7 +48,7 @@ def test_batch_listing_returns_resolved_codes():
     departments = service.dump()[0]["departments"]
     by_id = {d["id"]: d["visible_pay_item_codes"] for d in departments}
     assert by_id[10] == [*STANDARD_PAY_ITEM_CODES, "CUSTOM_EARN_A"]
-    assert by_id[11] == ["TAX", "KTB_BANK"]
+    assert by_id[11] == ["TAX"]
 
 
 class SqlCursor:

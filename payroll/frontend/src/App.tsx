@@ -347,6 +347,16 @@ const databaseEmployeeToPayrollEmployee = (employee: DatabaseEmployee, departmen
 
 const STANDARD_PAY_ITEM_CODES = new Set(['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'])
 
+const STANDARD_PAY_ITEM_ROW_FIELDS = {
+  EXTRA_PAY: 'extra', POS_ALLOW: 'posAllowance', KTB_LOAN: 'debtKTB', TAX: 'tax',
+  SSF: 'social', FUNERAL_FUND: 'funeral', KTB_BANK: 'ktb', SAVINGS_BANK_LOAN: 'gsb',
+} as const
+
+const payItemAmountOf = (row: PayrollRow, code: string): number => {
+  const field = STANDARD_PAY_ITEM_ROW_FIELDS[code as keyof typeof STANDARD_PAY_ITEM_ROW_FIELDS]
+  return field ? Number(row[field]) || 0 : row.customIncome?.[code] ?? row.customDeduction?.[code] ?? 0
+}
+
 const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEmployee[], departments: Department[], positions: Position[]): PayrollPeriod[] => {
   const payrollEmployees = employees.map(employee => databaseEmployeeToPayrollEmployee(employee, departments, positions))
   const payrollEmployeesByCode = new Map(payrollEmployees.map(employee => [employee.id, employee]))
@@ -2189,9 +2199,10 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const [editingItemTypeName, setEditingItemTypeName] = useState('')
   const [renamingItemTypeId, setRenamingItemTypeId] = useState<number | null>(null)
   const allActivePayItemCodes = useMemo(() => payItemTypes.filter(item => item.is_active).map(item => item.code), [payItemTypes])
-  const [selectedPayItemCodes, setSelectedPayItemCodes] = useState<string[]>(() => dept.visiblePayItemCodes ?? payItemTypes.filter(item => item.is_active).map(item => item.code))
+  const [selectedPayItemCodes, setSelectedPayItemCodes] = useState<string[]>(() => dept.visiblePayItemCodes ?? [...STANDARD_PAY_ITEM_CODES])
   const [draftPayItemCodes, setDraftPayItemCodes] = useState<string[]>(selectedPayItemCodes)
   const [savingColumns, setSavingColumns] = useState(false)
+  const [hideColumnConfirm, setHideColumnConfirm] = useState<{ item: PayItemType; people: number; total: number } | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
@@ -2598,6 +2609,19 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     } finally {
       setCreatingItemType(false)
     }
+  }
+
+  const requestHideColumn = (item: PayItemType) => {
+    const amounts = Object.values(rows).map(row => payItemAmountOf(row, item.code)).filter(value => value !== 0)
+    if (amounts.length === 0) { setDraftPayItemCodes(current => current.filter(code => code !== item.code)); return }
+    setHideColumnConfirm({ item, people: amounts.length, total: amounts.reduce((sum, value) => sum + value, 0) })
+  }
+
+  const confirmHideColumn = () => {
+    if (!hideColumnConfirm) return
+    const code = hideColumnConfirm.item.code
+    setDraftPayItemCodes(current => current.filter(existing => existing !== code))
+    setHideColumnConfirm(null)
   }
 
   const finishEditingPayItemColumns = async () => {
@@ -3412,7 +3436,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
                             {item.code.startsWith('CUSTOM_') && <button type="button" aria-label={`แก้ไขชื่อ ${item.name}`} title="แก้ไขชื่อรายการ" onClick={() => { setEditingItemTypeId(item.id); setEditingItemTypeName(item.name) }} style={{ border: 0, background: 'transparent', color: '#161616', cursor: 'pointer', padding: 4, display: 'inline-grid', placeItems: 'center', flexShrink: 0 }}><PencilIcon /></button>}
                           </div>
                         )}
-                        <button type="button" className={group.selected ? 'btn btn-danger btn-xs' : 'btn btn-secondary btn-xs'} style={{ minWidth: 32 }} aria-label={group.selected ? `นำ ${item.name} ออกจากตาราง` : `เพิ่ม ${item.name} เข้าตาราง`} onClick={() => setDraftPayItemCodes(current => group.selected ? current.filter(code => code !== item.code) : [...current, item.code])}>{group.selected ? '−' : '+'}</button>
+                        <button type="button" className={group.selected ? 'btn btn-danger btn-xs' : 'btn btn-secondary btn-xs'} style={{ minWidth: 32 }} aria-label={group.selected ? `นำ ${item.name} ออกจากตาราง` : `เพิ่ม ${item.name} เข้าตาราง`} onClick={() => group.selected ? requestHideColumn(item) : setDraftPayItemCodes(current => [...current, item.code])}>{group.selected ? '−' : '+'}</button>
                       </div>
                     ))}
                   </div>
@@ -3431,6 +3455,18 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
               <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>แสดงในตาราง {draftPayItemCodes.filter(code => allActivePayItemCodes.includes(code)).length} คอลัมน์</span>
               <div className="flex gap-3"><button className="btn btn-secondary" disabled={creatingItemType || savingColumns} onClick={() => setShowAddItemModal(false)}>ยกเลิก</button><button className="btn btn-primary" aria-busy={savingColumns} disabled={creatingItemType || savingColumns} onClick={() => void finishEditingPayItemColumns()}><BusyLabel busy={savingColumns} label="กำลังบันทึก…">เสร็จสิ้น</BusyLabel></button></div>
             </div>
+          </div>
+        </Modal>
+      )}
+
+      {hideColumnConfirm && (
+        <Modal title="ซ่อนคอลัมน์ที่มียอดเงิน" onClose={() => setHideColumnConfirm(null)}>
+          <div className="flex flex-col gap-4">
+            <div style={{ background: '#FFF8E6', border: '1px solid #F5D98B', borderRadius: 10, padding: '13px 15px', color: '#7A4B00', fontSize: 13, lineHeight: 1.65 }}>
+              คอลัมน์ <strong>{hideColumnConfirm.item.name}</strong> มียอดของ <strong>{hideColumnConfirm.people} คน</strong> รวม <strong>{thb(hideColumnConfirm.total)} บาท</strong><br />
+              การซ่อนไม่ลบยอดเงิน และยอดนี้ยังถูกรวมในยอดรวมของตาราง ต้องการซ่อนคอลัมน์นี้จริงหรือไม่
+            </div>
+            <div className="flex justify-end gap-3"><button className="btn btn-secondary" onClick={() => setHideColumnConfirm(null)}>ยกเลิก</button><button className="btn btn-primary" onClick={confirmHideColumn}>ยืนยันการซ่อน</button></div>
           </div>
         </Modal>
       )}

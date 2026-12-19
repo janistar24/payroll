@@ -840,6 +840,11 @@ class PayItemTypeCreate(BaseModel):
         return value
 
 
+class PayItemTypeMerge(BaseModel):
+    source_id: int
+    target_id: int
+
+
 class PayItemTypeRename(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 
@@ -2165,6 +2170,34 @@ def create_pay_item_type(request: PayItemTypeCreate, user=Depends(get_current_us
         raise HTTPException(status_code=400, detail=str(error))
     except Exception as error:
         raise HTTPException(status_code=500, detail={"message": "ไม่สามารถเพิ่มประเภทรายการเงินเดือนได้", "error": str(error)})
+
+
+@app.post("/api/pay_item_types/merge/preview")
+def preview_merge_pay_item_types(request: PayItemTypeMerge, user=Depends(get_current_user)):
+    try:
+        _require_admin(user)
+        return {"success": True, "data": pay_item_types_service.merge_preview(request.source_id, request.target_id)}
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail={"message": "ดูตัวอย่างการรวมรายการไม่สำเร็จ", "error": str(error)})
+
+
+@app.post("/api/pay_item_types/merge")
+def merge_pay_item_types(request: PayItemTypeMerge, user=Depends(get_current_user)):
+    try:
+        _require_admin(user)
+        result = pay_item_types_service.merge(request.source_id, request.target_id)
+        audit_logger.log(user["id"], "MERGE_PAY_ITEM_TYPES", "pay_item_type", request.target_id, {"source_id": request.source_id, "target_id": request.target_id, **result})
+        return {"success": True, "data": result}
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except Exception as error:
+        raise HTTPException(status_code=500, detail={"message": "รวมรายการไม่สำเร็จ", "error": str(error)})
 
 
 @app.patch("/api/pay_item_types/{item_type_id}")

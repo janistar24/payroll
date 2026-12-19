@@ -42,7 +42,6 @@ def validate_required_schema(db) -> None:
         "TAX": "DEDUCTION",
         "SSF": "DEDUCTION",
         "FUNERAL_FUND": "DEDUCTION",
-        "KTB_BANK": "DEDUCTION",
         "SAVINGS_BANK_LOAN": "DEDUCTION",
     }
     pay_item_rows, _ = db.fetch(

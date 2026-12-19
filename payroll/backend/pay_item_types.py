@@ -4,7 +4,7 @@ from DBHelper import DBHelper
 
 STANDARD_PAY_ITEM_CODES = (
     "EXTRA_PAY", "POS_ALLOW", "KTB_LOAN", "TAX", "SSF",
-    "FUNERAL_FUND", "KTB_BANK", "SAVINGS_BANK_LOAN",
+    "FUNERAL_FUND", "SAVINGS_BANK_LOAN",
 )
 
 

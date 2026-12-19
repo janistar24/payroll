@@ -232,6 +232,7 @@ def warm_database_connections():
         except Exception:
             # Optional tidy-up: reads already resolve an empty column list the same way.
             logging.warning("Could not backfill visible pay item codes", exc_info=True)
+        _apply_migration('033_retire_ktb_bank.sql')
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:

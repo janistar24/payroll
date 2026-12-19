@@ -131,7 +131,7 @@ def test_startup_applies_migration_032(monkeypatch):
     monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
     monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
     main.warm_database_connections()
-    assert applied[-1] == "032_backfill_visible_pay_item_codes.sql"
+    assert applied[-2:] == ["032_backfill_visible_pay_item_codes.sql", "033_retire_ktb_bank.sql"]
 
 
 def test_failed_backfill_does_not_stop_the_server_from_starting(monkeypatch):

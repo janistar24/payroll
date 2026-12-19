@@ -345,7 +345,7 @@ const databaseEmployeeToPayrollEmployee = (employee: DatabaseEmployee, departmen
   socialSecId: '',
 })
 
-const STANDARD_PAY_ITEM_CODES = new Set(['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'])
+const STANDARD_PAY_ITEM_CODES = new Set(['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'])
 
 const STANDARD_PAY_ITEM_ROW_FIELDS = {
   EXTRA_PAY: 'extra', POS_ALLOW: 'posAllowance', KTB_LOAN: 'debtKTB', TAX: 'tax',
@@ -504,7 +504,7 @@ const dailySalary = (monthly: number, baseDays: number, payableDays: number) =>
   Math.round(Math.round(monthly * 100) * payableDays / baseDays) / 100
 const payrollBaseSalary = (e: Employee, r: PayrollRow) => Number.isFinite(r.periodBaseSalary) ? Number(r.periodBaseSalary) : e.baseSalary
 const rowGross = (e: Employee, r: PayrollRow) => payrollBaseSalary(e, r) + r.extra + r.posAllowance + Object.values(r.customIncome ?? {}).reduce((sum, value) => sum + value, 0)
-const rowDeduct = (r: PayrollRow) => r.debtKTB + r.tax + r.social + r.funeral + r.ktb + r.gsb + Object.values(r.customDeduction ?? {}).reduce((sum, value) => sum + value, 0)
+const rowDeduct = (r: PayrollRow) => r.debtKTB + r.tax + r.social + r.funeral + r.gsb + Object.values(r.customDeduction ?? {}).reduce((sum, value) => sum + value, 0)
 const rowNet = (e: Employee, r: PayrollRow) => rowGross(e, r) - rowDeduct(r)
 
 // รูปแบบทางการของรายงาน ใช้ร่วมกันทั้ง HR / Director / Admin
@@ -2254,7 +2254,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const customDeductionTypes = payItemTypes.filter(item => item.is_active && selectedPayItemCodes.includes(item.code) && item.category === 'DEDUCTION' && !STANDARD_PAY_ITEM_CODES.has(item.code))
   const showsPayItem = (code: string) => selectedPayItemCodes.includes(code)
   const visibleIncomeColumnCount = 1 + ['EXTRA_PAY', 'POS_ALLOW'].filter(showsPayItem).length + customIncomeTypes.length
-  const visibleDeductionColumnCount = 1 + ['KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'].filter(showsPayItem).length + customDeductionTypes.length
+  const visibleDeductionColumnCount = 1 + ['KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'].filter(showsPayItem).length + customDeductionTypes.length
   const availableEmployees = allDepartmentEmployees.filter(employee => !includedEmployeeIds.includes(employee.id))
   const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
   const togglePayrollSort = (key: string) => setPayrollSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
@@ -2770,7 +2770,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
         lines: {
         EXTRA_PAY: row.extra, POS_ALLOW: row.posAllowance, KTB_LOAN: row.debtKTB,
         TAX: row.tax, SSF: row.social, FUNERAL_FUND: row.funeral,
-        KTB_BANK: row.ktb, SAVINGS_BANK_LOAN: row.gsb,
+        SAVINGS_BANK_LOAN: row.gsb,
         ...row.customIncome, ...row.customDeduction,
         },
       }

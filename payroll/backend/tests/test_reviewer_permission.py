@@ -254,5 +254,6 @@ def test_startup_requeues_unreviewed_batches_on_an_up_to_date_database(monkeypat
     monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
     monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
     main.warm_database_connections()
-    assert len(cursor.executed) == 2 and "SET review_state = 'PENDING_REVIEW'" in cursor.executed[0]
+    assert "SET review_state = 'PENDING_REVIEW'" in cursor.executed[0]
     assert "SET visible_pay_item_codes" in cursor.executed[1]
+    assert any("DELETE FROM public.pay_item_types WHERE code = 'KTB_BANK'" in statement for statement in cursor.executed)

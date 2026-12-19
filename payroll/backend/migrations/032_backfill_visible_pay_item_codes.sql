@@ -7,7 +7,7 @@ SET visible_pay_item_codes = (
     SELECT to_jsonb(array_agg(codes.code ORDER BY codes.position))
     FROM (
         SELECT standard.code, standard.position
-        FROM unnest(ARRAY['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'])
+        FROM unnest(ARRAY['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'])
             WITH ORDINALITY AS standard(code, position)
         UNION
         SELECT item_type.code, 100 + item_type.id
@@ -16,7 +16,7 @@ SET visible_pay_item_codes = (
         JOIN public.pay_item_types item_type ON item_type.id = line.pay_item_type_id
         WHERE item.department_batch_id = batch.id
           AND line.amount <> 0
-          AND item_type.code <> ALL (ARRAY['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'KTB_BANK', 'SAVINGS_BANK_LOAN'])
+          AND item_type.code <> ALL (ARRAY['EXTRA_PAY', 'POS_ALLOW', 'KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'])
     ) codes
 )
 WHERE batch.visible_pay_item_codes IS NULL;

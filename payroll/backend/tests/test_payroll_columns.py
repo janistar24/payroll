@@ -131,3 +131,20 @@ def test_startup_applies_migration_032(monkeypatch):
     monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
     main.warm_database_connections()
     assert applied[-1] == "032_backfill_visible_pay_item_codes.sql"
+
+
+def test_failed_backfill_does_not_stop_the_server_from_starting(monkeypatch):
+    import main
+
+    def apply(name):
+        if name.startswith("032"):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(main, "_apply_migration", apply)
+    monkeypatch.setattr(main.db, "warm_pool", lambda: None)
+    monkeypatch.setattr(main.db, "fetch", lambda sql, params=None: (
+        [(1,)] if "can_review_payroll" in sql else [(4,)] if "COUNT(*)" in sql else [(True,)], ["value"]))
+    monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
+    monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
+    monkeypatch.setattr(main, "environment", "production")
+    main.warm_database_connections()

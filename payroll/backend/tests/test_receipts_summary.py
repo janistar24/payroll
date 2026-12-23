@@ -6,7 +6,7 @@ from payroll_reports import (
 
 
 def make_row(employee_type, base, lines=(), organization="เทศบาลเมืองตาคลี", earnings=None):
-    line_list = [{"code": code, "amount": amount} for code, amount in lines]
+    line_list = [{"code": code, "category": "EARNING", "amount": amount} for code, amount in lines]
     return {
         "employee_type": employee_type,
         "organization_name": organization,
@@ -187,3 +187,22 @@ def test_monthly_report_endpoint_returns_rows_and_receipts_summary(monkeypatch):
     assert result["data"]["rows"][0]["employee_type"] == "CIVIL_SERVANT"
     assert summary[1] == 30000 and summary[2] == 1000 and summary[5] == 0
     assert summary[11] == 9000
+
+
+def test_school_rows_are_base_salary_plus_every_earning_line_of_the_organization():
+    school = "โรงเรียนเทศบาลตาคลี (ขุนตาคลีคณะกิจ)"
+    day_care_school = "ศูนย์พัฒนาเด็กเล็กโรงเรียนเทศบาลตาคลี (ขุนตาคลีคณะกิจ)"
+    day_care = "ศูนย์พัฒนาเด็กเล็กเทศบาลเมืองตาคลี (บ้านโพนทอง)"
+    teacher = make_row("CIVIL_SERVANT", 40000, [("EXTRA_PAY", 5600), ("CUSTOM_EARN_A", 3500)], organization=school)
+    teacher["lines"].append({"code": "TAX", "category": "DEDUCTION", "amount": 2000})
+    rows = [
+        teacher,
+        make_row("GENERAL_EMPLOYEE", 13900, [("EXTRA_PAY", 700)], organization=day_care_school),
+        make_row("GENERAL_EMPLOYEE", 26740, organization=day_care),
+        make_row("GENERAL_EMPLOYEE", 9000, [("EXTRA_PAY", 500)]),
+    ]
+    result = amounts(rows)
+    assert result[8] == 49100  # salary + extra pay + วิทยฐานะ; the tax deduction is not added
+    assert result[9] == 14600
+    assert result[10] == 26740
+    assert result[5] == 9000

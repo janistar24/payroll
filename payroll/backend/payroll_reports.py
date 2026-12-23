@@ -1,9 +1,10 @@
 """Aggregations for the monthly payroll report, kept free of database access."""
 
+# Rows 8, 9 and 10 of the receipts table, by the exact organization name stored in the database.
 SCHOOL_ORGANIZATIONS = (
-    "โรงเรียนเทศบาลตาคลี",
-    "ศพด.เทศบาลเมือง (บ้านโพนทอง)",
-    "ศพด.โรงเรียนเทศบาลตาคลี",
+    "โรงเรียนเทศบาลตาคลี (ขุนตาคลีคณะกิจ)",
+    "ศูนย์พัฒนาเด็กเล็กโรงเรียนเทศบาลตาคลี (ขุนตาคลีคณะกิจ)",
+    "ศูนย์พัฒนาเด็กเล็กเทศบาลเมืองตาคลี (บ้านโพนทอง)",
 )
 HEALTH_ORGANIZATION = "ศูนย์บริการสาธารณสุข"
 HEALTH_ROW_LABEL = "ค่าใช้จ่ายให้หน่วยบริการสาธารณสุข"
@@ -47,6 +48,14 @@ def _line_amount(row, code):
     return sum(_number(line.get("amount")) for line in row.get("lines") or [] if line.get("code") == code)
 
 
+def _school_receipts(row):
+    """Base salary plus every earning line (extra pay, วิทยฐานะ and the like); deductions are left out."""
+    earnings = sum(
+        _number(line.get("amount")) for line in row.get("lines") or [] if line.get("category") == "EARNING"
+    )
+    return _number(row.get("base_salary")) + earnings
+
+
 def receipts_summary(rows):
     """Return the 11 summary rows of the monthly receipts table.
 
@@ -79,7 +88,7 @@ def receipts_summary(rows):
         summary.append({"no": no, "label": label, "amount": round(total, 2)})
 
     for offset, organization in enumerate(SCHOOL_ORGANIZATIONS):
-        total = sum(_number(row.get("total_earnings")) for row in rows if row.get("organization_name") == organization)
+        total = sum(_school_receipts(row) for row in rows if row.get("organization_name") == organization)
         summary.append({"no": 8 + offset, "label": f"ค่าใช้จ่ายให้หน่วยงาน{organization}", "amount": round(total, 2)})
 
     total = sum(_number(row.get("total_earnings")) for row in rows if row.get("organization_name") == HEALTH_ORGANIZATION)

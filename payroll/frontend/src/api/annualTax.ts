@@ -27,6 +27,8 @@ export type MonthlyPayrollRow = {
   department_name: string
   organization_id: number | null
   organization_name: string
+  employee_type?: string | null
+  batch_status?: string | null
   position_name: string
   base_salary: number
   total_earnings: number
@@ -47,7 +49,19 @@ export async function getAnnualTaxReport(year: number, departmentId?: number, re
   return body.data.rows as AnnualTaxRow[]
 }
 
-export async function getMonthlyPayrollReport(year: number, month: number, departmentId?: number, organizationId?: number): Promise<MonthlyPayrollRow[]> {
+export type ReceiptsSummaryRow = { no: number; label: string; amount: number }
+export type MonthlyPayrollReport = { rows: MonthlyPayrollRow[]; receipts_summary: ReceiptsSummaryRow[] }
+
+export function mergeReceiptsSummaries(summaries: ReceiptsSummaryRow[][]): ReceiptsSummaryRow[] {
+  const merged = new Map<number, ReceiptsSummaryRow>()
+  summaries.flat().forEach(item => {
+    const current = merged.get(item.no)
+    merged.set(item.no, current ? { ...current, amount: Math.round((current.amount + item.amount) * 100) / 100 } : { ...item })
+  })
+  return [...merged.values()].sort((left, right) => left.no - right.no)
+}
+
+export async function getMonthlyPayrollReport(year: number, month: number, departmentId?: number, organizationId?: number): Promise<MonthlyPayrollReport> {
   const query = new URLSearchParams({ year: String(year), month: String(month) })
   if (departmentId) query.set('department_id', String(departmentId))
   if (organizationId) query.set('organization_id', String(organizationId))
@@ -57,5 +71,5 @@ export async function getMonthlyPayrollReport(year: number, month: number, depar
     throw new Error(typeof body?.detail === 'string' ? body.detail : body?.detail?.message ?? 'ไม่สามารถโหลดรายงานประจำเดือนได้')
   }
   const body = await response.json()
-  return body.data.rows as MonthlyPayrollRow[]
+  return { rows: body.data.rows as MonthlyPayrollRow[], receipts_summary: (body.data.receipts_summary ?? []) as ReceiptsSummaryRow[] }
 }

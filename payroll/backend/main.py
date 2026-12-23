@@ -24,6 +24,7 @@ from departments import Departments
 from employees import Employees
 from positions import Positions
 from organizations import Organizations
+from payroll_reports import receipts_summary
 from payroll_periods import Payroll_periods
 from payroll_items import PayrollItems
 from payroll_department_batches import PayrollDepartmentBatches
@@ -233,6 +234,7 @@ def warm_database_connections():
             # Optional tidy-up: reads already resolve an empty column list the same way.
             logging.warning("Could not backfill visible pay item codes", exc_info=True)
         _apply_migration('033_retire_ktb_bank.sql')
+        _apply_migration('035_mission_employee_type.sql')
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:
@@ -502,6 +504,7 @@ EMPLOYEE_TYPES = {
     "TEMPORARY_EMPLOYEE",
     "GENERAL_EMPLOYEE",
     "CONTRACT_EMPLOYEE",
+    "MISSION_EMPLOYEE",
     "POLITICAL_OFFICIAL",
     "REGULAR_PENSIONER",
     "TEACHER_PENSIONER",
@@ -1709,7 +1712,7 @@ def get_monthly_payroll_report(
     organization_id: int | None = None,
     user=Depends(get_current_user),
 ):
-    """Return approved payroll snapshots for one month without changing stored data."""
+    """Return the current payroll of one month, including drafts, without changing stored data."""
     try:
         if year < 2000 or year > 3000 or month < 1 or month > 12:
             raise HTTPException(status_code=400, detail="เดือนหรือปีที่เลือกไม่ถูกต้อง")
@@ -1724,11 +1727,13 @@ def get_monthly_payroll_report(
                    department.name AS department_name,
                    organization.id AS organization_id,
                    COALESCE(organization.name, '–') AS organization_name,
+                   employee.employee_type::text AS employee_type,
                    COALESCE(position.name, '–') AS position_name,
                    item.base_salary,
                    item.total_earnings,
                    item.total_deductions,
                    item.net_pay,
+                   batch.status::text AS batch_status,
                    item_type.code AS pay_item_code,
                    item_type.name AS pay_item_name,
                    item_type.category::text AS pay_item_category,
@@ -1745,7 +1750,6 @@ def get_monthly_payroll_report(
             WHERE period.year = %s
               AND period.month = %s
               AND batch.is_current = TRUE
-              AND batch.status IN ('APPROVED', 'PAID')
               AND (%s::integer IS NULL OR item.department_id = %s)
               AND (%s::integer IS NULL OR employee.organization_id = %s)
             ORDER BY department.name, employee.first_name, employee.last_name,
@@ -1767,11 +1771,13 @@ def get_monthly_payroll_report(
                     "department_name": record["department_name"],
                     "organization_id": record["organization_id"],
                     "organization_name": record["organization_name"],
+                    "employee_type": record["employee_type"],
                     "position_name": record["position_name"],
                     "base_salary": float(record["base_salary"] or 0),
                     "total_earnings": float(record["total_earnings"] or 0),
                     "total_deductions": float(record["total_deductions"] or 0),
                     "net_pay": float(record["net_pay"] or 0),
+                    "batch_status": record["batch_status"],
                     "lines": [],
                 }
             if record["pay_item_code"]:
@@ -1781,6 +1787,7 @@ def get_monthly_payroll_report(
                     "category": record["pay_item_category"],
                     "amount": float(record["amount"] or 0),
                 })
+        rows = list(grouped.values())
         return {
             "success": True,
             "data": {
@@ -1788,7 +1795,8 @@ def get_monthly_payroll_report(
                 "month": month,
                 "department_id": effective_department_id,
                 "organization_id": organization_id,
-                "rows": list(grouped.values()),
+                "rows": rows,
+                "receipts_summary": receipts_summary(rows),
             },
         }
     except HTTPException:

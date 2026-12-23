@@ -131,7 +131,15 @@ def test_startup_applies_migration_032(monkeypatch):
     monkeypatch.setattr(main, "validate_required_schema", lambda db: None)
     monkeypatch.setattr(main.audit_logger, "purge_expired", lambda days: None)
     main.warm_database_connections()
-    assert applied[-2:] == ["032_backfill_visible_pay_item_codes.sql", "033_retire_ktb_bank.sql"]
+    assert applied[-3:] == ["032_backfill_visible_pay_item_codes.sql", "033_retire_ktb_bank.sql", "035_mission_employee_type.sql"]
+
+
+def test_mission_employee_type_is_accepted_and_has_a_migration():
+    import main
+    from pathlib import Path
+    assert "MISSION_EMPLOYEE" in main.EMPLOYEE_TYPES
+    sql = (Path(main.__file__).parent / "migrations" / "035_mission_employee_type.sql").read_text(encoding="utf-8")
+    assert "ADD VALUE IF NOT EXISTS 'MISSION_EMPLOYEE'" in sql
 
 
 def test_failed_backfill_does_not_stop_the_server_from_starting(monkeypatch):

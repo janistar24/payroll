@@ -24,6 +24,18 @@ _BY_EMPLOYEE_TYPE = (
 )
 
 
+# TEMPORARY (December 2569): extra pay was keyed as one lump, so a civil servant's
+# living allowance cannot be read directly. It is the top-up that brings salary plus
+# extra pay to exactly this floor. Delete this rule once living allowance is stored
+# as its own pay item and read that column instead.
+LIVING_ALLOWANCE_FLOOR = 14600.0
+
+
+def _is_living_allowance_top_up(row):
+    extra = _line_amount(row, "EXTRA_PAY")
+    return extra > 0 and abs(_number(row.get("base_salary")) + extra - LIVING_ALLOWANCE_FLOOR) < 0.005
+
+
 def _number(value):
     try:
         return float(value or 0)
@@ -50,7 +62,20 @@ def receipts_summary(rows):
             types = (employee_type,) if isinstance(employee_type, str) else employee_type
             if row.get("employee_type") not in types or row.get("organization_name") in _UNIT_ORGANIZATIONS:
                 continue
-            total += _number(row.get("base_salary")) if field == "base" else _line_amount(row, field)
+            if field == "base":
+                total += _number(row.get("base_salary"))
+            elif field == "EXTRA_PAY" and no == 2:
+                total += 0.0 if _is_living_allowance_top_up(row) else _line_amount(row, field)
+            else:
+                total += _line_amount(row, field)
+        if no == 6:
+            total += sum(
+                _line_amount(row, "EXTRA_PAY")
+                for row in rows
+                if row.get("employee_type") == "CIVIL_SERVANT"
+                and row.get("organization_name") not in _UNIT_ORGANIZATIONS
+                and _is_living_allowance_top_up(row)
+            )
         summary.append({"no": no, "label": label, "amount": round(total, 2)})
 
     for offset, organization in enumerate(SCHOOL_ORGANIZATIONS):

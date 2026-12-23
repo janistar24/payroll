@@ -48,6 +48,26 @@ def test_mission_employees_count_with_general_employees_in_rows_five_and_six():
     assert result[6] == 2700
 
 
+def test_civil_servant_top_up_to_the_floor_counts_as_living_allowance_in_row_six():
+    # Interim rule: salary + extra pay reaching exactly the 14,600 floor is a living allowance.
+    rows = [
+        make_row("CIVIL_SERVANT", 14030, [("EXTRA_PAY", 570)]),
+        make_row("CIVIL_SERVANT", 40000, [("EXTRA_PAY", 5600)]),
+        make_row("CIVIL_SERVANT", 29340, [("EXTRA_PAY", 610)]),
+        make_row("GENERAL_EMPLOYEE", 9000, [("EXTRA_PAY", 2000)]),
+    ]
+    result = amounts(rows)
+    assert result[2] == 6210
+    assert result[6] == 2570
+
+
+def test_living_allowance_rule_applies_per_employee_not_per_line_amount():
+    rows = [make_row("CIVIL_SERVANT", 20000, [("EXTRA_PAY", 570)])]
+    result = amounts(rows)
+    assert result[2] == 570
+    assert result[6] == 0
+
+
 def test_same_employee_in_two_departments_is_summed():
     rows = [make_row("CIVIL_SERVANT", 10000), make_row("CIVIL_SERVANT", 5000)]
     assert amounts(rows)[1] == 15000

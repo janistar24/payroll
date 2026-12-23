@@ -739,6 +739,27 @@ const printPayrollTemplateExact = ({ period, department, status: _status, entrie
   return true
 }
 
+// A column title longer than one line is cut into two lines of about equal length at a word boundary,
+// the way the reference sheet does it; short titles stay on one line.
+const HEADER_ONE_LINE_MAX = 12
+const balancedHeader = (name: string) => {
+  const text = name.trim().replace(/\s+/g, ' ')
+  const visibleLength = (value: string) => value.replace(/[ \u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length
+  const Segmenter = (Intl as unknown as { Segmenter?: new (locale: string, options: { granularity: 'word' }) => { segment: (value: string) => Iterable<{ segment: string }> } }).Segmenter
+  if (visibleLength(text) <= HEADER_ONE_LINE_MAX || !Segmenter) return escapeMarkup(text)
+  const words = Array.from(new Segmenter('th', { granularity: 'word' }).segment(text), part => part.segment)
+  let best: [string, string] | null = null
+  let bestGap = Infinity
+  for (let index = 1; index < words.length; index++) {
+    const first = words.slice(0, index).join('').trim()
+    const second = words.slice(index).join('').trim()
+    if (!first || !second) continue
+    const gap = Math.abs(visibleLength(first) - visibleLength(second))
+    if (gap < bestGap) { best = [first, second]; bestGap = gap }
+  }
+  return best ? `${escapeMarkup(best[0])}<br>${escapeMarkup(best[1])}` : escapeMarkup(text)
+}
+
 const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes }: {
   period: PayrollPeriod; department: string; entries: PayrollExportEntry[]; payItemTypes: PayItemType[]
 }) => {
@@ -746,8 +767,8 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
   const deductionTypes = payItemTypes.filter(item => item.is_active && item.category === 'DEDUCTION' && !STANDARD_PAY_ITEM_CODES.has(item.code))
   const visible = (code: string) => payItemTypes.some(item => item.is_active && item.code === code)
   const employeeHeaders = ['ลำดับ', 'ชื่อ–นามสกุล', 'ตำแหน่ง', 'หน่วยงาน', 'เงินเดือน']
-  const incomeHeaders = [...(visible('EXTRA_PAY') ? ['เงินเพิ่ม/<br>ค่าตอบแทน'] : []), ...(visible('POS_ALLOW') ? ['เงินประจำ<br>ตำแหน่ง'] : []), ...incomeTypes.map(item => escapeMarkup(item.name)), 'รวมรายการรับ']
-  const deductionHeaders = [...(visible('KTB_LOAN') ? ['เพื่อชำระหนี้<br>ธนาคารกรุงไทย'] : []), ...(visible('TAX') ? ['ภาษีหัก ณ ที่<br>จ่าย'] : []), ...(visible('SSF') ? ['ประกันสังคม'] : []), ...(visible('FUNERAL_FUND') ? ['ฌาปนกิจ'] : []), ...(visible('SAVINGS_BANK_LOAN') ? ['ธนาคารออมสิน<br>สาขาตาคลี'] : []), ...deductionTypes.map(item => escapeMarkup(item.name)), 'รวมรายการหัก']
+  const incomeHeaders = [...(visible('EXTRA_PAY') ? ['เงินเพิ่ม/<br>ค่าตอบแทน'] : []), ...(visible('POS_ALLOW') ? ['เงินประจำ<br>ตำแหน่ง'] : []), ...incomeTypes.map(item => balancedHeader(item.name)), 'รวมรายการรับ']
+  const deductionHeaders = [...(visible('KTB_LOAN') ? ['เพื่อชำระหนี้<br>ธนาคารกรุงไทย'] : []), ...(visible('TAX') ? ['ภาษีหัก ณ<br>ที่จ่าย'] : []), ...(visible('SSF') ? ['ประกันสังคม'] : []), ...(visible('FUNERAL_FUND') ? ['ฌาปนกิจ'] : []), ...(visible('SAVINGS_BANK_LOAN') ? ['ธนาคารออมสิน<br>สาขาตาคลี'] : []), ...deductionTypes.map(item => balancedHeader(item.name)), 'รวมรายการหัก']
   const headers = [...employeeHeaders, ...incomeHeaders, ...deductionHeaders, 'ยอดรับสุทธิ']
   const amount = (value: number) => `<td class="num">${thb(value)}</td>`
   const rows = entries.map(({ employee, row }, index) => `<tr><td>${index + 1}</td><td class="t">${escapeMarkup(`${employee.title}${employee.firstName} ${employee.lastName}`)}</td><td class="t">${escapeMarkup(employee.position)}</td><td class="t">${escapeMarkup(employee.organization || '-')}</td>${amount(employee.baseSalary)}${visible('EXTRA_PAY') ? amount(row.extra) : ''}${visible('POS_ALLOW') ? amount(row.posAllowance) : ''}${incomeTypes.map(item => amount(row.customIncome?.[item.code] ?? 0)).join('')}${amount(rowGross(employee, row))}${visible('KTB_LOAN') ? amount(row.debtKTB) : ''}${visible('TAX') ? amount(row.tax) : ''}${visible('SSF') ? amount(row.social) : ''}${visible('FUNERAL_FUND') ? amount(row.funeral) : ''}${visible('SAVINGS_BANK_LOAN') ? amount(row.gsb) : ''}${deductionTypes.map(item => amount(row.customDeduction?.[item.code] ?? 0)).join('')}${amount(rowDeduct(row))}${amount(rowNet(employee, row))}</tr>`).join('')

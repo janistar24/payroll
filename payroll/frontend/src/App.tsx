@@ -749,25 +749,27 @@ const printPayrollTemplateExact = ({ period, department, status: _status, entrie
   return true
 }
 
-// A column title longer than one line is cut into two lines of about equal length at a word boundary,
-// the way the reference sheet does it; short titles stay on one line.
+// A column title longer than one line is cut at word boundaries into as many lines of about equal length as it takes
+// to stay about a number wide, so a long name does not make its column wider than the figures under it.
+// Short titles stay on one line.
 const HEADER_ONE_LINE_MAX = 12
+const HEADER_LINE_TARGET = 10
 const balancedHeader = (name: string) => {
   const text = name.trim().replace(/\s+/g, ' ')
   const visibleLength = (value: string) => value.replace(/[ \u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length
   const Segmenter = (Intl as unknown as { Segmenter?: new (locale: string, options: { granularity: 'word' }) => { segment: (value: string) => Iterable<{ segment: string }> } }).Segmenter
   if (visibleLength(text) <= HEADER_ONE_LINE_MAX || !Segmenter) return escapeMarkup(text)
   const words = Array.from(new Segmenter('th', { granularity: 'word' }).segment(text), part => part.segment)
-  let best: [string, string] | null = null
-  let bestGap = Infinity
-  for (let index = 1; index < words.length; index++) {
-    const first = words.slice(0, index).join('').trim()
-    const second = words.slice(index).join('').trim()
-    if (!first || !second) continue
-    const gap = Math.abs(visibleLength(first) - visibleLength(second))
-    if (gap < bestGap) { best = [first, second]; bestGap = gap }
+  const target = visibleLength(text) / Math.ceil(visibleLength(text) / HEADER_LINE_TARGET)
+  const lines: string[] = []
+  let current = ''
+  for (const word of words) {
+    if (current.trim() && visibleLength(current) + visibleLength(word) / 2 > target) { lines.push(current.trim()); current = '' }
+    current += word
   }
-  return best ? `${escapeMarkup(best[0])}<br>${escapeMarkup(best[1])}` : escapeMarkup(text)
+  if (current.trim()) lines.push(current.trim())
+  if (lines.length > 1 && visibleLength(lines[lines.length - 1]) < 5) lines.splice(-2, 2, `${lines[lines.length - 2]}${lines[lines.length - 1]}`)
+  return lines.map(escapeMarkup).join('<br>')
 }
 
 const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes, paperSize = 'A4' }: {

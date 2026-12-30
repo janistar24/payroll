@@ -102,6 +102,7 @@ interface Employee {
   lastName: string
   position: string
   organization?: string
+  employeeType?: string // shown in the on-screen payroll table only; never printed or exported
   department: string
   baseSalary: number
   email: string
@@ -211,6 +212,10 @@ const EMPLOYEE_TYPE_OPTIONS: { value: DatabaseEmployee['employee_type']; label: 
   { value: 'PERMANENT_WORKER_MONTHLY_PENSION', label: 'ลูกจ้างประจำรับบำเหน็จรายเดือน' },
   { value: 'OTHER', label: 'อื่นๆ (โปรดระบุ)' },
 ]
+const employeeTypeText = (employee: Pick<DatabaseEmployee, 'employee_type' | 'employee_type_other'>) =>
+  employee.employee_type === 'OTHER'
+    ? employee.employee_type_other || 'อื่นๆ'
+    : EMPLOYEE_TYPE_OPTIONS.find(option => option.value === employee.employee_type)?.label || employee.employee_type || '–'
 
 // ─── Seed Data ────────────────────────────────────────────────────────────────
 
@@ -338,6 +343,7 @@ const databaseEmployeeToPayrollEmployee = (employee: DatabaseEmployee, departmen
   lastName: employee.last_name,
   position: positions.find(position => position.id === employee.position_id)?.name ?? '–',
   organization: employee.organization_name ?? '–',
+  employeeType: employeeTypeText(employee),
   department: departments.find(department => department.id === employee.department_id)?.name ?? '–',
   baseSalary: Number(employee.base_salary),
   email: employee.email ?? '',
@@ -2362,6 +2368,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       if (payrollSort.key === 'name') return `${employee.title}${employee.firstName} ${employee.lastName}`
       if (payrollSort.key === 'position') return employee.position
       if (payrollSort.key === 'organization') return employee.organization
+      if (payrollSort.key === 'employeeType') return employee.employeeType ?? ''
       if (payrollSort.key === 'salary') return payrollBaseSalary(employee, row)
       if (payrollSort.key === 'gross') return rowGross(employee, row)
       if (payrollSort.key === 'deduct') return rowDeduct(row)
@@ -3278,7 +3285,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
         <table className="tbl payroll-detail-table" style={{ minWidth: 1200 }}>
           <thead>
             <tr>
-              <th colSpan={5} className="th-group th-group-emp">ข้อมูลพนักงาน</th>
+              <th colSpan={6} className="th-group th-group-emp">ข้อมูลพนักงาน</th>
               <th colSpan={visibleIncomeColumnCount} className="th-group th-group-income">รายการรับ</th>
               <th colSpan={visibleDeductionColumnCount} className="th-group th-group-deduct">
                 รายการหัก
@@ -3306,6 +3313,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
               <SortableTh label="ชื่อ–นามสกุล" sortKey="name" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
               <SortableTh label="ตำแหน่ง" sortKey="position" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
               <SortableTh label="หน่วยงาน" sortKey="organization" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
+              <SortableTh label="ประเภทพนักงาน" sortKey="employeeType" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} className="th-emp" />
               <SortableTh label="เงินเดือน" sortKey="salary" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-emp" />
               {/* Income */}
               {showsPayItem('EXTRA_PAY') && <SortableTh label="เงินเพิ่ม/ค่าตอบแทน" sortKey="EXTRA_PAY" activeKey={payrollSort.key} direction={payrollSort.direction} onSort={togglePayrollSort} align="right" className="th-income" />}
@@ -3338,6 +3346,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
                   <td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{e.title}{e.firstName} {e.lastName}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.position}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.organization}</td>
+                  <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.employeeType ?? '–'}</td>
                   <td className="num readonly" style={r.salaryCalculationMethod === 'DAILY' ? { background: '#F7F3FF' } : undefined}>
                     <div className="flex items-center justify-end gap-1" style={{ whiteSpace: 'nowrap' }}>
                       <span>{thb(payrollBaseSalary(e, r))}</span>
@@ -3389,13 +3398,13 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
                     />
                   </div>
                 </td>
-                <td colSpan={16 + customIncomeTypes.length + customDeductionTypes.length} />
+                <td colSpan={17 + customIncomeTypes.length + customDeductionTypes.length} />
               </tr>
             )}
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={4} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td>
+              <td colSpan={5} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td>
               <td className="num">{thb(totals.base)}</td>
               {showsPayItem('EXTRA_PAY') && <td className="num">{thb(totals.extra)}</td>}
               {showsPayItem('POS_ALLOW') && <td className="num">{thb(totals.pos)}</td>}

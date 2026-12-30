@@ -2353,9 +2353,9 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const visibleIncomeColumnCount = 1 + ['EXTRA_PAY', 'POS_ALLOW'].filter(showsPayItem).length + customIncomeTypes.length
   const visibleDeductionColumnCount = 1 + ['KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'].filter(showsPayItem).length + customDeductionTypes.length
   const availableEmployees = allDepartmentEmployees.filter(employee => !includedEmployeeIds.includes(employee.id))
-  const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: dept.employeeOrder?.length ? 'manual' : 'name', direction: 'asc' })
+  const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: 'manual', direction: 'asc' })
   const togglePayrollSort = (key: string) => setPayrollSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
-  const visibleEmployees = filterEmployeeNames(emps, search, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
+  const visibleEmployees = [...filterEmployeeNames(emps, search, employee => employee.firstName, employee => employee.lastName)].sort((left, right) => {
     if (payrollSort.key === 'manual') return 0
     const value = (employee: Employee) => {
       const row = rows[employee.id] ?? makeDefaultRow(employee)
@@ -3219,6 +3219,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
           <div className="flex items-center gap-2 flex-wrap" style={{ flex: 1 }}>
             <input className="inp" style={{ maxWidth: 300 }} value={search} onChange={event => setSearch(event.target.value)} placeholder="🔍 ค้นหาชื่อพนักงาน" />
             <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{visibleEmployees.length} รายการ</span>
+            {payrollSort.key !== 'manual' && <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPayrollSort({ key: 'manual', direction: 'asc' })}>↺ เรียงตามลำดับที่กรอก</button>}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button className="btn btn-secondary" aria-busy={historyLoading} disabled={historyLoading} onClick={() => void openHistory()}>
@@ -3866,14 +3867,15 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
   const [revisionType, setRevisionType] = useState('')
   const [revisionReason, setRevisionReason] = useState('')
   const [creatingRevision, setCreatingRevision] = useState(false)
-  const [tableSort, setTableSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
+  const [tableSort, setTableSort] = useState<{ key: string; direction: SortDirection }>({ key: 'manual', direction: 'asc' })
 
   const t = useMemo(() => deptTotals(dept), [dept])
   const customIncomeColumns = usedCustomPayItems(dept, payItemTypes, 'customIncome')
   const customDeductionColumns = usedCustomPayItems(dept, payItemTypes, 'customDeduction')
   const visibleEmployees = useMemo(() => {
     const keyword = search.trim().toLowerCase()
-    return filterEmployeeNames(emps, keyword, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
+    return [...filterEmployeeNames(emps, keyword, employee => employee.firstName, employee => employee.lastName)].sort((left, right) => {
+      if (tableSort.key === 'manual') return 0
       const value = (employee: Employee) => {
         const row = dept.rows[employee.id] ?? makeDefaultRow(employee)
         const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: payrollBaseSalary(employee, row), extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }

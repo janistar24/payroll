@@ -806,7 +806,7 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
   const charWidthMm = (size: number) => size * 0.3528 * 0.54
   const amountColumnCount = headers.length - TEXT_COLUMNS
   const fittedSize = (PAGE_WIDTH_MM * amountShare - amountColumnCount * 1.2) / (columnChars.slice(TEXT_COLUMNS).reduce((sum, chars) => sum + chars, 0) * charWidthMm(1))
-  const printFontSize = Math.round(Math.max(4.6, Math.min(16, fittedSize)) * 10) / 10
+  const printFontSize = Math.round(Math.max(3, Math.min(16, fittedSize)) * 10) / 10
   const amountWidthsMm = columnChars.slice(TEXT_COLUMNS).map(chars => chars * charWidthMm(printFontSize) + 1.2)
   const amountWidthTotal = amountWidthsMm.reduce((sum, width) => sum + width, 0)
   const columnWidths = [...TEXT_SHARES.map(share => share * 100), ...amountWidthsMm.map(width => width / amountWidthTotal * amountShare * 100)]
@@ -835,6 +835,17 @@ const usedCustomPayItems = (dept: DeptPayroll, payItemTypes: PayItemType[], key:
     if (value) totals.set(code, (totals.get(code) ?? 0) + value)
   }))
   return [...totals].map(([code, total]) => ({ code, total, name: payItemTypes.find(item => item.code === code)?.name ?? code }))
+}
+// The pay items a department's own table shows: the columns it selected, plus custom items that carry money
+// in this batch. Printing must match that table, so a column the department never uses (e.g. an allowance
+// only the school has) is left off the sheet and the remaining columns get a larger font.
+const printablePayItemTypes = (dept: DeptPayroll, payItemTypes: PayItemType[]) => {
+  const selected = dept.visiblePayItemCodes
+  const usedCustomCodes = new Set([
+    ...usedCustomPayItems(dept, payItemTypes, 'customIncome'),
+    ...usedCustomPayItems(dept, payItemTypes, 'customDeduction'),
+  ].map(item => item.code))
+  return payItemTypes.filter(item => item.is_active && (STANDARD_PAY_ITEM_CODES.has(item.code) ? !selected || selected.includes(item.code) : usedCustomCodes.has(item.code)))
 }
 const deptTotals = (dept: DeptPayroll) => {
   const emps = deptEmps(dept)
@@ -3872,7 +3883,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
   }
 
   const printPayrollTable = () => {
-    if (!printPayrollWithCustomItems({ period, department: dept.department, entries: visibleEmployees.map(employee => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return { employee: { ...employee, baseSalary: payrollBaseSalary(employee, row) }, row } }), payItemTypes })) {
+    if (!printPayrollWithCustomItems({ period, department: dept.department, entries: visibleEmployees.map(employee => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return { employee: { ...employee, baseSalary: payrollBaseSalary(employee, row) }, row } }), payItemTypes: printablePayItemTypes(dept, payItemTypes) })) {
       showToast('เบราว์เซอร์บล็อกหน้าต่างพิมพ์ กรุณาอนุญาต Pop-up', 'error')
     }
   }
@@ -4216,7 +4227,7 @@ function HistoricPayrollView({ period, dept, payItemTypes, versions, currentBatc
   const entries = employees.map(employee => { const row = dept.rows[employee.id] ?? makeDefaultRow(employee); return { employee: { ...employee, baseSalary: payrollBaseSalary(employee, row) }, row } })
   const selectedVersionLabel = (dept.revisionNumber ?? 0) === 0 ? 'ฉบับเดิม · รอบปกติ' : `ฉบับแก้ไข ครั้งที่ ${dept.revisionNumber}`
   const print = () => {
-    if (!printPayrollWithCustomItems({ period, department: dept.department, entries, payItemTypes })) window.alert('เบราว์เซอร์บล็อกหน้าต่างพิมพ์ กรุณาอนุญาต Pop-up')
+    if (!printPayrollWithCustomItems({ period, department: dept.department, entries, payItemTypes: printablePayItemTypes(dept, payItemTypes) })) window.alert('เบราว์เซอร์บล็อกหน้าต่างพิมพ์ กรุณาอนุญาต Pop-up')
   }
   return <div className="anim" style={{ paddingRight: 330 }}>
     <button type="button" onClick={onBack} style={{ border: 0, background: 'transparent', color: '#4A3A78', cursor: 'pointer', fontSize: 14, fontWeight: 700, padding: '2px 0', display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 14 }}><span style={{ fontSize: 20, lineHeight: 1 }}>←</span>กลับไปฉบับปัจจุบัน</button>

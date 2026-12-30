@@ -166,6 +166,7 @@ interface DeptPayroll {
   emailItemIds?: Record<string, number>
   emailSentAt?: Record<string, string>
   excludedEmployeeIds?: string[]
+  employeeOrder?: string[]
   employees?: Employee[]
   revisionNumber?: number
   revisionType?: string
@@ -366,11 +367,19 @@ const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEm
     payDate: record.pay_date ?? `${record.year}-${String(record.month).padStart(2, '0')}-01`, note: record.note ?? '',
     createdAt: record.created_at, createdBy: record.created_by_name ?? '–',
     depts: record.departments.map(batch => {
+      const order = batch.employee_order ?? []
+      const orderedItems = order.length
+        ? [...batch.payroll_items].sort((left, right) => {
+            const leftIndex = order.indexOf(left.employee_id)
+            const rightIndex = order.indexOf(right.employee_id)
+            return (leftIndex < 0 ? order.length : leftIndex) - (rightIndex < 0 ? order.length : rightIndex)
+          })
+        : batch.payroll_items
       const rows: Record<string, PayrollRow> = {}
       const emailStatuses: Record<string, EmailStatus> = {}
       const emailItemIds: Record<string, number> = {}
       const emailSentAt: Record<string, string> = {}
-      batch.payroll_items.forEach(item => {
+      orderedItems.forEach(item => {
         const lines = Object.fromEntries(item.lines.map(line => [line.code, Number(line.amount)]))
         rows[item.employee_code] = {
           empId: item.employee_code, extra: lines.EXTRA_PAY ?? 0, posAllowance: lines.POS_ALLOW ?? 0,
@@ -394,7 +403,7 @@ const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEm
       // A payroll batch is a historical snapshot.  Do not replace its staff list
       // with every current employee in the department: someone removed from this
       // month's table must not reappear in Director/Admin summaries after login.
-      const batchEmployees = batch.payroll_items.map(item => {
+      const batchEmployees = orderedItems.map(item => {
         const currentEmployee = payrollEmployeesByCode.get(item.employee_code)
         if (currentEmployee) {
           return {
@@ -439,6 +448,7 @@ const mapPayrollPeriods = (records: PayrollPeriodRecord[], employees: DatabaseEm
         emailItemIds,
         emailSentAt,
         excludedEmployeeIds: batch.excluded_employee_codes ?? [],
+        employeeOrder: order.length ? orderedItems.map(item => item.employee_code) : undefined,
         employees: batchEmployees,
         revisionNumber: batch.revision_number ?? 0,
         revisionType: batch.revision_type ?? undefined,
@@ -760,8 +770,8 @@ const balancedHeader = (name: string) => {
   return best ? `${escapeMarkup(best[0])}<br>${escapeMarkup(best[1])}` : escapeMarkup(text)
 }
 
-const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes }: {
-  period: PayrollPeriod; department: string; entries: PayrollExportEntry[]; payItemTypes: PayItemType[]
+const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes, paperSize = 'A4' }: {
+  period: PayrollPeriod; department: string; entries: PayrollExportEntry[]; payItemTypes: PayItemType[]; paperSize?: 'A4' | 'Legal'
 }) => {
   const incomeTypes = payItemTypes.filter(item => item.is_active && item.category === 'EARNING' && !STANDARD_PAY_ITEM_CODES.has(item.code))
   const deductionTypes = payItemTypes.filter(item => item.is_active && item.category === 'DEDUCTION' && !STANDARD_PAY_ITEM_CODES.has(item.code))
@@ -789,13 +799,14 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
     }
   }))
   const columnChars = headers.map((header, index) => index < TEXT_COLUMNS ? 0 : Math.max(longestValue[index], 5, ...header.split('<br>').map(part => part.replace(THAI_COMBINING_MARKS, '').length)))
-  const PAGE_WIDTH_MM = 297 - 14
+  const pageWidthMm = paperSize === 'Legal' ? 355.6 : 297
+  const PAGE_WIDTH_MM = pageWidthMm - 14
   const TEXT_SHARES = [0.025, 0.095, 0.08, 0.08]
   const amountShare = 1 - TEXT_SHARES.reduce((sum, share) => sum + share, 0)
   const charWidthMm = (size: number) => size * 0.3528 * 0.54
   const amountColumnCount = headers.length - TEXT_COLUMNS
   const fittedSize = (PAGE_WIDTH_MM * amountShare - amountColumnCount * 1.2) / (columnChars.slice(TEXT_COLUMNS).reduce((sum, chars) => sum + chars, 0) * charWidthMm(1))
-  const printFontSize = Math.round(Math.max(4.6, Math.min(6.2, fittedSize)) * 10) / 10
+  const printFontSize = Math.round(Math.max(4.6, Math.min(16, fittedSize)) * 10) / 10
   const amountWidthsMm = columnChars.slice(TEXT_COLUMNS).map(chars => chars * charWidthMm(printFontSize) + 1.2)
   const amountWidthTotal = amountWidthsMm.reduce((sum, width) => sum + width, 0)
   const columnWidths = [...TEXT_SHARES.map(share => share * 100), ...amountWidthsMm.map(width => width / amountWidthTotal * amountShare * 100)]
@@ -808,6 +819,9 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
   if (!doc) { frame.remove(); return false }
   doc.open()
   doc.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>รายงานการปรับปรุงข้อมูลเงินเดือน</title><style>@page{size:A4 landscape;margin:18mm 7mm 14mm}*{box-sizing:border-box}body{margin:0;font-family:Tahoma,sans-serif;color:#111;font-size:${printFontSize}pt}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}h1,h2,p{margin:0;text-align:center}h1{font-size:14pt}h2{font-size:10pt;margin-top:2px}.meta{display:flex;justify-content:space-between;margin:4mm 0 3mm;font-size:8pt}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border:.45pt solid #555;padding:${headers.length > 16 ? '1px' : '2px'};vertical-align:middle;line-height:1.2;overflow:hidden;text-overflow:clip}thead{display:table-header-group}tr{break-inside:avoid}th{background:#ffffcc;text-align:center;font-size:${printFontSize}pt;white-space:normal;word-break:keep-all}td{font-size:${printFontSize}pt;white-space:nowrap}td:first-child{text-align:center}td.t{white-space:normal;overflow-wrap:anywhere;text-align:left}td.num{text-align:right;font-variant-numeric:tabular-nums}tfoot td{background:#ffffcc;font-weight:700}</style></head><body><h1>เทศบาลเมืองตาคลี</h1><h2>รายงานการปรับปรุงข้อมูลเงินเดือน</h2><p>${escapeMarkup(department)} · ประจำเดือน ${escapeMarkup(periodLabel(period))}</p><div class="meta"><span>วันที่จ่าย ${escapeMarkup(formatBuddhistDate(period.payDate))}</span><span>จำนวนพนักงาน ${entries.length} คน</span><span>วันที่พิมพ์ ${escapeMarkup(formatBuddhistDate(new Date()))}</span></div><table>${colgroup}<thead><tr><th colspan="${employeeHeaders.length}">ข้อมูลพนักงาน</th><th colspan="${incomeHeaders.length}">รายการรับ</th><th colspan="${deductionHeaders.length}">รายการหัก</th><th rowspan="2">ยอดรับสุทธิ</th></tr><tr>${employeeHeaders.map(header => `<th>${header}</th>`).join('')}${incomeHeaders.map(header => `<th>${header}</th>`).join('')}${deductionHeaders.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${rows}</tbody><tfoot>${footer}</tfoot></table><script>window.addEventListener('load',()=>{window.print();window.addEventListener('afterprint',()=>window.frameElement?.remove())})<\/script></body></html>`)
+  const paperStyle = doc.createElement('style')
+  paperStyle.textContent = `@page{size:${paperSize === 'Legal' ? '355.6mm 215.9mm' : '297mm 210mm'};margin:18mm 7mm 14mm}`
+  doc.head.appendChild(paperStyle)
   doc.close()
   return true
 }
@@ -2189,6 +2203,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   databaseEmployees: DatabaseEmployee[]; departments: Department[]; positions: Position[]; payItemTypes: PayItemType[];
   setPayItemTypes: React.Dispatch<React.SetStateAction<PayItemType[]>>; reloadPayroll: () => Promise<void>; payrollReferenceReady: boolean; canApprovePayroll: boolean; currentUserId: number | null; currentUserName: string; canMergePayItemTypes?: boolean;
 }) {
+  const [printPaperSize, setPrintPaperSize] = useState<'A4' | 'Legal'>('A4')
   // Combine the payroll snapshot with the live employee directory.  A staff member
   // added after this payroll period was first loaded must be available immediately.
   const allDepartmentEmployees = useMemo(() => {
@@ -2212,14 +2227,15 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       .filter(employee => employee.status === 'active' && !excludedIds.has(employee.id))
       .map(employee => employee.id)
     // An approved batch is a snapshot: later hires must not appear in it.
-    if (dept.status === 'approved' || dept.status === 'closed') return savedEmployeeIds
-    return Array.from(new Set([...savedEmployeeIds, ...activeDirectoryIds]))
+    if (dept.status === 'approved' || dept.status === 'closed') return dept.employeeOrder?.length ? dept.employeeOrder : savedEmployeeIds
+    return Array.from(new Set([...(dept.employeeOrder ?? savedEmployeeIds), ...savedEmployeeIds, ...activeDirectoryIds]))
   })
   const [excludedEmployeeIds, setExcludedEmployeeIds] = useState<string[]>(() => dept.excludedEmployeeIds ?? [])
   const emps = useMemo(
-    () => allDepartmentEmployees.filter(employee => includedEmployeeIds.includes(employee.id)),
+    () => includedEmployeeIds.map(id => allDepartmentEmployees.find(employee => employee.id === id)).filter((employee): employee is Employee => Boolean(employee)),
     [allDepartmentEmployees, includedEmployeeIds]
   )
+  const draggedEmployeeId = useRef<string | null>(null)
   const [rows, setRows] = useState<Record<string, PayrollRow>>(() => {
     const r: Record<string, PayrollRow> = {}
     emps.forEach(e => { r[e.id] = dept.rows[e.id] ?? makeDefaultRow(e) })
@@ -2301,9 +2317,10 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const visibleIncomeColumnCount = 1 + ['EXTRA_PAY', 'POS_ALLOW'].filter(showsPayItem).length + customIncomeTypes.length
   const visibleDeductionColumnCount = 1 + ['KTB_LOAN', 'TAX', 'SSF', 'FUNERAL_FUND', 'SAVINGS_BANK_LOAN'].filter(showsPayItem).length + customDeductionTypes.length
   const availableEmployees = allDepartmentEmployees.filter(employee => !includedEmployeeIds.includes(employee.id))
-  const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: 'name', direction: 'asc' })
+  const [payrollSort, setPayrollSort] = useState<{ key: string; direction: SortDirection }>({ key: dept.employeeOrder?.length ? 'manual' : 'name', direction: 'asc' })
   const togglePayrollSort = (key: string) => setPayrollSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }))
   const visibleEmployees = filterEmployeeNames(emps, search, employee => employee.firstName, employee => employee.lastName).sort((left, right) => {
+    if (payrollSort.key === 'manual') return 0
     const value = (employee: Employee) => {
       const row = rows[employee.id] ?? makeDefaultRow(employee)
       if (payrollSort.key === 'name') return `${employee.title}${employee.firstName} ${employee.lastName}`
@@ -2319,6 +2336,19 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
     }
     return compareTableValues(value(left), value(right)) * (payrollSort.direction === 'asc' ? 1 : -1)
   })
+  const moveEmployeeBefore = (targetId: string) => {
+    const sourceId = draggedEmployeeId.current
+    draggedEmployeeId.current = null
+    if (!sourceId || sourceId === targetId) return
+    setIncludedEmployeeIds(previous => {
+      const reordered = previous.filter(id => id !== sourceId)
+      const targetIndex = reordered.indexOf(targetId)
+      if (targetIndex < 0) return previous
+      reordered.splice(targetIndex, 0, sourceId)
+      return reordered
+    })
+    setPayrollSort({ key: 'manual', direction: 'asc' })
+  }
   const inlineCandidates = useMemo(() => {
     const keyword = inlineAddSearch.trim().toLowerCase()
     if (!keyword) return []
@@ -2792,7 +2822,8 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
       const calculationChanged = calculationFields.some(field => original[field] !== current[field])
       return count + editableFields.filter(field => original[field] !== current[field]).length + (calculationChanged ? 1 : 0) + customChanges
     }, 0)
-    return added + removed + editedCells
+    const reordered = includedEmployeeIds.join('|') !== initialIncludedEmployeeIds.current.join('|') ? 1 : 0
+    return added + removed + editedCells + reordered
   }, [includedEmployeeIds, rows])
   const hasPendingChanges = pendingChangeCount > 0
 
@@ -3076,7 +3107,7 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
   const printPayrollTable = () => {
     const entries = emps.map(employee => ({ employee: { ...employee, baseSalary: payrollBaseSalary(employee, rows[employee.id]) }, row: rows[employee.id] }))
     const visiblePayItemTypes = payItemTypes.filter(item => item.is_active && selectedPayItemCodes.includes(item.code))
-    const printed = printPayrollWithCustomItems({ period, department: dept.department, entries, payItemTypes: visiblePayItemTypes })
+    const printed = printPayrollWithCustomItems({ period, department: dept.department, entries, payItemTypes: visiblePayItemTypes, paperSize: printPaperSize })
     if (!printed) {
       showToast('เบราว์เซอร์บล็อกหน้าต่างพิมพ์ กรุณาอนุญาต Pop-up', 'error')
     }
@@ -3157,6 +3188,11 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
             <button className="btn btn-secondary" aria-busy={historyLoading} disabled={historyLoading} onClick={() => void openHistory()}>
               <BusyLabel busy={historyLoading} label="กำลังโหลด…">🗂️ ดูประวัติฉบับก่อน</BusyLabel>
             </button>
+            <label className="flex items-center gap-2" style={{ fontSize: 12.5 }}>กระดาษ
+              <select className="inp" aria-label="ขนาดกระดาษสำหรับพิมพ์ตาราง" value={printPaperSize} onChange={event => setPrintPaperSize(event.target.value as 'A4' | 'Legal')} style={{ width: 100 }}>
+                <option value="A4">A4</option><option value="Legal">Legal</option>
+              </select>
+            </label>
             <button className="btn btn-secondary" onClick={printPayrollTable}>🖨️ พิมพ์ตาราง</button>
             <button className="btn btn-secondary" onClick={exportExcel}>📥 ส่งออก Excel</button>
             <button className="btn btn-secondary" onClick={() => {
@@ -3258,8 +3294,10 @@ function DeptPayrollTable({ period, dept, setPeriods, setPage, showToast, databa
               const employeeDatabaseId = employeeDatabaseIdByCode.get(e.id)
               const isActive = focusRow === e.id
               return (
-                <tr key={e.id} className={isActive ? 'editing' : ''}>
-                  <td className="readonly" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>{idx + 1}</td>
+                <tr key={e.id} className={isActive ? 'editing' : ''} onDragOver={event => { if (draggedEmployeeId.current) event.preventDefault() }} onDrop={event => { event.preventDefault(); moveEmployeeBefore(e.id) }}>
+                  <td className="readonly" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                    {editing && !isReadonly && <span draggable onDragStart={event => { draggedEmployeeId.current = e.id; event.dataTransfer.effectAllowed = 'move' }} onDragEnd={() => { draggedEmployeeId.current = null }} title="กดค้างแล้วลากเพื่อย้ายแถว" aria-label={`ลากเพื่อย้ายแถวของ ${e.title}${e.firstName} ${e.lastName}`} style={{ cursor: 'grab', marginRight: 5, userSelect: 'none' }}>⠿</span>}{idx + 1}
+                  </td>
                   <td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{e.title}{e.firstName} {e.lastName}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.position}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.organization}</td>

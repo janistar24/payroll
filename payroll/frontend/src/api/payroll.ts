@@ -42,6 +42,7 @@ export interface PayrollBatchRecord {
   last_edited_at?: string | null
   last_edited_by_name?: string | null
   visible_pay_item_codes?: string[] | null
+  employee_order?: number[] | null
   payroll_items: PayrollItemRecord[]
   excluded_employee_codes?: string[]
 }

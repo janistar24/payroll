@@ -235,6 +235,7 @@ def warm_database_connections():
             logging.warning("Could not backfill visible pay item codes", exc_info=True)
         _apply_migration('033_retire_ktb_bank.sql')
         _apply_migration('035_mission_employee_type.sql')
+        _apply_migration('036_payroll_employee_order.sql')
         validate_required_schema(db)
         audit_logger.purge_expired(log_retention_days)
     except Exception:

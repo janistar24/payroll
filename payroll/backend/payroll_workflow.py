@@ -86,8 +86,8 @@ class PayrollWorkflow:
             if source is None or source[2] not in {"APPROVED", "PAID"} or not source[4]:
                 raise ValueError("สร้างฉบับแก้ไขได้เฉพาะรายการที่อนุมัติแล้ว")
             cursor.execute("UPDATE public.payroll_department_batches SET is_current=FALSE WHERE payroll_period_id=%s AND department_id=%s AND is_current=TRUE", (source[0], source[1]))
-            cursor.execute("""INSERT INTO public.payroll_department_batches (payroll_period_id,department_id,status,created_at,revision_number,parent_batch_id,revision_type,revision_reason,revision_created_by_id,is_current,visible_pay_item_codes)
-                              SELECT %s,%s,'DRAFT',NOW(),%s,%s,%s,%s,%s,TRUE,visible_pay_item_codes
+            cursor.execute("""INSERT INTO public.payroll_department_batches (payroll_period_id,department_id,status,created_at,revision_number,parent_batch_id,revision_type,revision_reason,revision_created_by_id,is_current,visible_pay_item_codes,employee_order)
+                              SELECT %s,%s,'DRAFT',NOW(),%s,%s,%s,%s,%s,TRUE,visible_pay_item_codes,employee_order
                               FROM public.payroll_department_batches WHERE id=%s RETURNING id""", (source[0],source[1],source[3]+1,batch_id,revision_type,reason.strip(),actor_id,batch_id))
             revision_id=cursor.fetchone()[0]
             cursor.execute("""INSERT INTO public.payroll_items (
@@ -133,7 +133,7 @@ class PayrollWorkflow:
                 raise ValueError("ไม่พบฉบับปัจจุบัน หรือมีผู้ใช้อื่นเปลี่ยนฉบับไปแล้ว")
             cursor.execute(
                 """SELECT id, payroll_period_id, department_id, revision_number,
-                          visible_pay_item_codes
+                          visible_pay_item_codes, employee_order
                    FROM public.payroll_department_batches
                    WHERE id = %s FOR UPDATE""",
                 (source_batch_id,),
@@ -160,15 +160,16 @@ class PayrollWorkflow:
                        payroll_period_id, department_id, status, created_at,
                        revision_number, parent_batch_id, revision_type,
                        revision_reason, revision_created_by_id, is_current,
-                       visible_pay_item_codes, edit_version,
+                       visible_pay_item_codes, employee_order, edit_version,
                        last_edited_at, last_edited_by_id
                    ) VALUES (%s, %s, 'DRAFT', NOW(), %s, %s,
-                             'กู้คืนฉบับก่อน', %s, %s, TRUE, %s, 0, NOW(), %s)
+                             'กู้คืนฉบับก่อน', %s, %s, TRUE, %s, %s, 0, NOW(), %s)
                    RETURNING id""",
                 (
                     current[1], current[2], next_revision, current_batch_id,
                     f"กู้คืนข้อมูลจากฉบับครั้งที่ {source[3] or 0}", actor_id,
                     json.dumps(source[4]) if source[4] is not None else None,
+                    json.dumps(source[5]) if source[5] is not None else '[]',
                     actor_id,
                 ),
             )
@@ -304,6 +305,10 @@ class PayrollWorkflow:
                     salaries[inactive_id] = saved_full_salary
             if len(salaries) != len(set(employee_ids)):
                 raise ValueError("พบพนักงานที่ไม่อยู่ในฝ่ายหรือไม่ได้ใช้งาน")
+            cursor.execute(
+                "UPDATE public.payroll_department_batches SET employee_order=%s::jsonb WHERE id=%s",
+                (json.dumps(employee_ids), batch_id),
+            )
             active_department_employee_ids = set(active_department_salaries)
 
             cursor.execute(

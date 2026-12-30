@@ -3887,7 +3887,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
       if (tableSort.key === 'manual') return 0
       const value = (employee: Employee) => {
         const row = dept.rows[employee.id] ?? makeDefaultRow(employee)
-        const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, salary: payrollBaseSalary(employee, row), extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
+        const values: Record<string, string | number> = { name: `${employee.title}${employee.firstName} ${employee.lastName}`, position: employee.position, employeeType: employee.employeeType ?? '', salary: payrollBaseSalary(employee, row), extra: row.extra, positionAllowance: row.posAllowance, gross: rowGross(employee, row), debtKTB: row.debtKTB, tax: row.tax, social: row.social, funeral: row.funeral, gsb: row.gsb, deduct: rowDeduct(row), net: rowNet(employee, row) }
         return values[tableSort.key]
       }
       return compareTableValues(value(left), value(right)) * (tableSort.direction === 'asc' ? 1 : -1)
@@ -4087,7 +4087,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
         <table className="tbl payroll-detail-table" style={{ minWidth: 1200 }}>
           <thead>
             <tr>
-              <th colSpan={4} className="th-group th-group-emp">ข้อมูลพนักงาน</th>
+              <th colSpan={5} className="th-group th-group-emp">ข้อมูลพนักงาน</th>
               <th colSpan={3 + customIncomeColumns.length} className="th-group th-group-income">รายการรับ</th>
               <th colSpan={6 + customDeductionColumns.length} className="th-group th-group-deduct">รายการหัก</th>
               <th colSpan={1} className="th-group th-group-net">ยอดรับสุทธิ</th>
@@ -4096,6 +4096,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
               <th className="th-emp">ลำดับ</th>
               <SortableTh label="ชื่อ–นามสกุล" sortKey="name" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} className="th-emp" />
               <SortableTh label="ตำแหน่ง" sortKey="position" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} className="th-emp" />
+              <SortableTh label="ประเภทพนักงาน" sortKey="employeeType" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} className="th-emp" />
               <SortableTh label="เงินเดือน" sortKey="salary" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-emp" />
               <SortableTh label="เงินเพิ่ม/ค่าตอบแทน" sortKey="extra" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
               <SortableTh label="เงินประจำตำแหน่ง" sortKey="positionAllowance" activeKey={tableSort.key} direction={tableSort.direction} onSort={toggleTableSort} align="right" className="th-income" />
@@ -4120,6 +4121,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
                   <td className="readonly" style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>{idx + 1}</td>
                   <td style={{ fontWeight: 500, whiteSpace: 'nowrap' }}>{e.title}{e.firstName} {e.lastName}</td>
                   <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{e.position}</td>
+                  <td className="readonly" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{e.employeeType ?? '–'}</td>
                   <td className="num readonly">{thb(payrollBaseSalary(e, r))}</td>
                   <td className="num readonly">{thb(r.extra)}</td>
                   <td className="num readonly">{thb(r.posAllowance)}</td>
@@ -4139,7 +4141,7 @@ function DirectorDetail({ period, dept, setPeriods, setPage, showToast, reloadPa
           </tbody>
           <tfoot>
             <tr>
-              <td colSpan={3} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td>
+              <td colSpan={4} style={{ fontWeight: 700 }}>รวมทั้งสิ้น</td>
               <td className="num">{thb(t.totalBase)}</td>
               <td className="num">{thb(t.totalExtra)}</td>
               <td className="num">{thb(t.totalPos)}</td>

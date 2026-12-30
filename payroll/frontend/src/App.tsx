@@ -790,24 +790,28 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
   // and let the name, position and organization columns wrap so no character is cut off.
   const TEXT_COLUMNS = 4
   const THAI_COMBINING_MARKS = /[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g
-  const longestValue = Array<number>(headers.length).fill(0)
-  ;[rows, footer].forEach(html => html.split('</tr>').forEach(tr => {
+  // Width of a printed value in em, from Tahoma's digit and separator widths (regular for rows, bold for the totals row).
+  const valueEm = (text: string, bold: boolean) => Array.from(text.replace(/<[^>]*>/g, '')).reduce((sum, character) => sum + (/[0-9]/.test(character) ? (bold ? 0.64 : 0.56) : (bold ? 0.34 : 0.3)), 0)
+  const longestEm = Array<number>(headers.length).fill(0)
+  ;[[rows, false], [footer, true]].forEach(([html, bold]) => (html as string).split('</tr>').forEach(tr => {
     let column = 0
     for (const cell of tr.matchAll(/<td([^>]*)>([\s\S]*?)<\/td>/g)) {
-      if (column >= TEXT_COLUMNS && column < headers.length) longestValue[column] = Math.max(longestValue[column], cell[2].length)
+      if (column >= TEXT_COLUMNS && column < headers.length) longestEm[column] = Math.max(longestEm[column], valueEm(cell[2], bold as boolean))
       column += Number(/colspan="(\d+)"/.exec(cell[1])?.[1] ?? 1)
     }
   }))
-  const columnChars = headers.map((header, index) => index < TEXT_COLUMNS ? 0 : Math.max(longestValue[index], 5, ...header.split('<br>').map(part => part.replace(THAI_COMBINING_MARKS, '').length)))
+  const columnEm = headers.map((header, index) => index < TEXT_COLUMNS ? 0 : Math.max(longestEm[index], 2.8, ...header.split('<br>').map(part => part.replace(/<[^>]*>/g, '').replace(THAI_COMBINING_MARKS, '').length * 0.56)))
   const pageWidthMm = paperSize === 'Legal' ? 355.6 : 297
-  const PAGE_WIDTH_MM = pageWidthMm - 14
-  const TEXT_SHARES = [0.025, 0.095, 0.08, 0.08]
+  const PAGE_WIDTH_MM = pageWidthMm - 10
+  const TEXT_SHARES = [0.022, 0.085, 0.07, 0.07]
   const amountShare = 1 - TEXT_SHARES.reduce((sum, share) => sum + share, 0)
-  const charWidthMm = (size: number) => size * 0.3528 * 0.54
+  const CELL_PADDING_MM = headers.length > 16 ? 0.9 : 1.4 // matches the 1px / 2px cell padding plus the border
+  const SAFETY = 1.04
+  const mmPerPoint = 0.3528
   const amountColumnCount = headers.length - TEXT_COLUMNS
-  const fittedSize = (PAGE_WIDTH_MM * amountShare - amountColumnCount * 1.2) / (columnChars.slice(TEXT_COLUMNS).reduce((sum, chars) => sum + chars, 0) * charWidthMm(1))
+  const fittedSize = (PAGE_WIDTH_MM * amountShare - amountColumnCount * CELL_PADDING_MM) / (columnEm.slice(TEXT_COLUMNS).reduce((sum, em) => sum + em, 0) * mmPerPoint * SAFETY)
   const printFontSize = Math.round(Math.max(3, Math.min(16, fittedSize)) * 10) / 10
-  const amountWidthsMm = columnChars.slice(TEXT_COLUMNS).map(chars => chars * charWidthMm(printFontSize) + 1.2)
+  const amountWidthsMm = columnEm.slice(TEXT_COLUMNS).map(em => em * mmPerPoint * printFontSize * SAFETY + CELL_PADDING_MM)
   const amountWidthTotal = amountWidthsMm.reduce((sum, width) => sum + width, 0)
   const columnWidths = [...TEXT_SHARES.map(share => share * 100), ...amountWidthsMm.map(width => width / amountWidthTotal * amountShare * 100)]
   const colgroup = `<colgroup>${columnWidths.map(width => `<col style="width:${width.toFixed(3)}%">`).join('')}</colgroup>`
@@ -818,9 +822,9 @@ const printPayrollWithCustomItems = ({ period, department, entries, payItemTypes
   const doc = frame.contentDocument
   if (!doc) { frame.remove(); return false }
   doc.open()
-  doc.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>รายงานการปรับปรุงข้อมูลเงินเดือน</title><style>@page{size:A4 landscape;margin:18mm 7mm 14mm}*{box-sizing:border-box}body{margin:0;font-family:Tahoma,sans-serif;color:#111;font-size:${printFontSize}pt}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}h1,h2,p{margin:0;text-align:center}h1{font-size:14pt}h2{font-size:10pt;margin-top:2px}.meta{display:flex;justify-content:space-between;margin:4mm 0 3mm;font-size:8pt}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border:.45pt solid #555;padding:${headers.length > 16 ? '1px' : '2px'};vertical-align:middle;line-height:1.2;overflow:hidden;text-overflow:clip}thead{display:table-header-group}tr{break-inside:avoid}th{background:#ffffcc;text-align:center;font-size:${printFontSize}pt;white-space:normal;word-break:keep-all}td{font-size:${printFontSize}pt;white-space:nowrap}td:first-child{text-align:center}td.t{white-space:normal;overflow-wrap:anywhere;text-align:left}td.num{text-align:right;font-variant-numeric:tabular-nums}tfoot td{background:#ffffcc;font-weight:700}</style></head><body><h1>เทศบาลเมืองตาคลี</h1><h2>รายงานการปรับปรุงข้อมูลเงินเดือน</h2><p>${escapeMarkup(department)} · ประจำเดือน ${escapeMarkup(periodLabel(period))}</p><div class="meta"><span>วันที่จ่าย ${escapeMarkup(formatBuddhistDate(period.payDate))}</span><span>จำนวนพนักงาน ${entries.length} คน</span><span>วันที่พิมพ์ ${escapeMarkup(formatBuddhistDate(new Date()))}</span></div><table>${colgroup}<thead><tr><th colspan="${employeeHeaders.length}">ข้อมูลพนักงาน</th><th colspan="${incomeHeaders.length}">รายการรับ</th><th colspan="${deductionHeaders.length}">รายการหัก</th><th rowspan="2">ยอดรับสุทธิ</th></tr><tr>${employeeHeaders.map(header => `<th>${header}</th>`).join('')}${incomeHeaders.map(header => `<th>${header}</th>`).join('')}${deductionHeaders.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${rows}</tbody><tfoot>${footer}</tfoot></table><script>window.addEventListener('load',()=>{window.print();window.addEventListener('afterprint',()=>window.frameElement?.remove())})<\/script></body></html>`)
+  doc.write(`<!doctype html><html lang="th"><head><meta charset="utf-8"><title>รายงานการปรับปรุงข้อมูลเงินเดือน</title><style>@page{size:A4 landscape;margin:18mm 5mm 14mm}*{box-sizing:border-box}body{margin:0;font-family:Tahoma,sans-serif;color:#111;font-size:${printFontSize}pt}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}h1,h2,p{margin:0;text-align:center}h1{font-size:14pt}h2{font-size:10pt;margin-top:2px}.meta{display:flex;justify-content:space-between;margin:4mm 0 3mm;font-size:8pt}table{width:100%;border-collapse:collapse;table-layout:fixed}th,td{border:.45pt solid #555;padding:${headers.length > 16 ? '1px' : '2px'};vertical-align:middle;line-height:1.2;overflow:hidden;text-overflow:clip}thead{display:table-header-group}tr{break-inside:avoid}th{background:#ffffcc;text-align:center;font-size:${printFontSize}pt;white-space:normal;word-break:keep-all}td{font-size:${printFontSize}pt;white-space:nowrap}td:first-child{text-align:center}td.t{white-space:normal;overflow-wrap:anywhere;text-align:left}td.num{text-align:right;font-variant-numeric:tabular-nums}tfoot td{background:#ffffcc;font-weight:700}</style></head><body><h1>เทศบาลเมืองตาคลี</h1><h2>รายงานการปรับปรุงข้อมูลเงินเดือน</h2><p>${escapeMarkup(department)} · ประจำเดือน ${escapeMarkup(periodLabel(period))}</p><div class="meta"><span>วันที่จ่าย ${escapeMarkup(formatBuddhistDate(period.payDate))}</span><span>จำนวนพนักงาน ${entries.length} คน</span><span>วันที่พิมพ์ ${escapeMarkup(formatBuddhistDate(new Date()))}</span></div><table>${colgroup}<thead><tr><th colspan="${employeeHeaders.length}">ข้อมูลพนักงาน</th><th colspan="${incomeHeaders.length}">รายการรับ</th><th colspan="${deductionHeaders.length}">รายการหัก</th><th rowspan="2">ยอดรับสุทธิ</th></tr><tr>${employeeHeaders.map(header => `<th>${header}</th>`).join('')}${incomeHeaders.map(header => `<th>${header}</th>`).join('')}${deductionHeaders.map(header => `<th>${header}</th>`).join('')}</tr></thead><tbody>${rows}</tbody><tfoot>${footer}</tfoot></table><script>window.addEventListener('load',()=>{window.print();window.addEventListener('afterprint',()=>window.frameElement?.remove())})<\/script></body></html>`)
   const paperStyle = doc.createElement('style')
-  paperStyle.textContent = `@page{size:${paperSize === 'Legal' ? '355.6mm 215.9mm' : '297mm 210mm'};margin:18mm 7mm 14mm}`
+  paperStyle.textContent = `@page{size:${paperSize === 'Legal' ? '355.6mm 215.9mm' : '297mm 210mm'};margin:18mm 5mm 14mm}`
   doc.head.appendChild(paperStyle)
   doc.close()
   return true
